@@ -13,10 +13,12 @@ import sys
 import time
 
 import requests
-from fc_clubs_api import FC27API
 from fc_clubs_api.exceptions import FC27ConnectionError, FC27HTTPError, FC27ResponseError
 
 from pandametrics.config import CLUBS, OFFICIAL_MATCH_TYPES, TIMEZONE
+# EA's CDN refuses Python's own TLS fingerprint from GitHub's servers (HTTP 403),
+# so the library is used with a browser-like transport. See pandametrics/ea_http.py.
+from pandametrics.ea_http import ChromeFC27API as FC27API
 from pandametrics.ingest import collect_club, quality_summary
 
 
