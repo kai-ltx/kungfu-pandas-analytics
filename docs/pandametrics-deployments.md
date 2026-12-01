@@ -72,6 +72,28 @@ clasp redeploy <dashboard id, AKfycbw0HTqAppZ3…> -V 13 -d "Rollback to V4 dash
 
 Then revert `main` to `3be3f10` so the V4 importer and schedule run again. Rows upgraded by V4.1 keep the same columns and stay readable by V4.
 
+## V5 release, 1 December 2026
+
+Approved for production and released from commit `83a3686` (`feature/v5-matchday`, fast-forwarded into `main`), the same code as test version 5 apart from the test spreadsheet guard.
+
+| Prefix | Before | After | Description |
+|---|---|---|---|
+| `AKfycbw0HTqAppZ3` (dashboard) | 15 | 16 | PandaMetrics V5 dashboard (rollback: v15) |
+| `AKfycbxlZ6HiZObu` (webhook) | 14 | 14 | Unchanged: V5 does not touch `Code.js` |
+| `AKfycbzVvMEVHG52` (head) | V4.1 code | V5 code | Follows every push |
+
+Only dashboard files changed (`Dashboard.js`, `Stats.js`, `Index.html`, `ClientLib.html`). `Code.js` does not use `PandaStats`, so imports behave the same whichever URL the `GOOGLE_WEBHOOK_URL` secret holds. The manifest and OAuth scopes are unchanged, and the importer, workflows and secrets were not touched. The production source before the push is saved under `build/prod-backup/pre-v5/` (gitignored).
+
+Checks after release: the dashboard loads anonymously with the V5 header and last night's matchday report on real data.
+
+Rollback, from `apps-script/`:
+
+```
+clasp redeploy <dashboard id, AKfycbw0HTqAppZ3…> -V 15 -d "Rollback to V4.1 dashboard"
+```
+
+To return head as well, push `build/prod-backup/pre-v5/` sources, then revert `main` to `8fa93ab`. No data or columns changed.
+
 ## Sync clock
 
 `sync-clock/` is a standalone Apps Script project, not the dashboard. It has no web app. A 30-minute trigger dispatches the sync workflow from 17:00 to 02:59 UK time. The workflow cron at minute 13 of those hours is only a spare, and `sync_window.py` skips that spare when GitHub delivers it outside those hours.
