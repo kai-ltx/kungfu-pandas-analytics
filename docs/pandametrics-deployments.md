@@ -87,7 +87,7 @@ Created 12 November 2026. Production deployments above were listed again after t
 | Spreadsheet | `PandaMetrics V4 - TEST`, a copy of the production sheet. Not shared. Id is in `config/test.local.json` only. |
 | Apps Script | `PandaMetrics V4 - TEST`, container-bound to that copy. Script id begins `10sn8D`. Not the production project. |
 | Local project | `build/test/` with its own `.clasp.json`. Both are gitignored. `clasp push` and `clasp deploy` for the test must use `--project build/test/.clasp.json`. |
-| Deployment | Version 2, description `PandaMetrics V4 TEST`. Web app, anyone including anonymous, runs as the owner. Id begins `AKfycbxAnvh8ND`. The same URL as version 1. |
+| Deployment | Version 5, description `V5 matchday & rivalries (test)`, from `feature/v5-matchday` (1 December 2026; earlier: v2 V4, v3 V4.1). Web app, anyone including anonymous, runs as the owner. Id begins `AKfycbxAnvh8ND`. The URL has not changed since version 1. Production was not touched by V5. |
 | Scope | `spreadsheets.currentonly` only. The build contains no production spreadsheet id and no `openById`. |
 | Webhook | No `WEBHOOK_TOKEN` is set. `doPost` rejects every request. |
 
