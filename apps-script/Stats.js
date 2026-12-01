@@ -230,6 +230,13 @@ var PandaStats = (function () {
       { fields: ["shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"] }, "event", "high", true,
       "Shots from outside the box, on and off target.",
       { overlap: "A breakdown of shots, not an extra shot total." }),
+    m("longRangeShare", "Long-range shot share", "attacking", "ratio",
+      { numerator: ["shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"],
+        denominator: ["shotsOnTargetInsideBox", "shotsOffTargetInsideBox",
+                      "shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"] },
+      "event", "high", null,
+      "Share of shots taken from outside the box. Shooting style, not quality.",
+      { minAttempts: 8, overlap: "The inside-the-box share is 100% minus this; never show both as separate stats." }),
 
     // Creativity
     m("assists", "Assists", "creativity", "count", { fields: ["assists"] },
@@ -372,7 +379,8 @@ var PandaStats = (function () {
       "Times EA named this player man of the match. Shown as a fun fact, not as an overall ranking.",
       { display: "total" }),
 
-    // Experimental community ids. Mappings are partial; never used in scores or awards.
+    // Experimental community ids (partial mappings in the community research).
+    // Never used in the Panda Score; only in labelled fun personalities.
     m("expPlayerOffside", "Caught offside", "experimental", "count",
       { fields: ["expPlayerOffside"] }, "event", "experimental", false,
       "Times this player was caught offside. Experimental mapping of event 104; the count is often short.",
@@ -489,9 +497,9 @@ var PandaStats = (function () {
 
   function rowHasData(row, metric) {
     if (!isAppearance(row) || !rowEligible(row, metric)) return false;
-    // Experimental counts are already extracted. An incomplete log still has a
-    // number; a blank field means the log was never stored.
-    if (metric.source === "event" && metric.confidence !== "experimental" && !eventsUsable(row)) return false;
+    // Experimental counts included: a cut-short log under-counts, so rates use
+    // complete logs only, and a missing log is missing, not zero.
+    if (metric.source === "event" && !eventsUsable(row)) return false;
     return requiredFields(metric).every(field => toNumber(row[field]) !== null);
   }
 

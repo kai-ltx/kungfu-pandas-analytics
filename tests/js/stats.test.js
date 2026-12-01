@@ -129,7 +129,8 @@ test("experimental community events are counted from the raw log and stay out of
   const counted = S.aggregate([Object.assign({}, sample, fields)], "expPlayerOffside");
   assert.equal(counted.total, 2);
   const partial = S.aggregate([Object.assign({}, sample, fields, { eventCoverage: "incomplete" })], "expPlayerOffside");
-  assert.equal(partial.total, 2, "an extracted count is kept when the rest of the log is short");
+  assert.equal(partial.total, null, "a cut-short log under-counts, so it is left out");
+  assert.equal(partial.appearances, 1);
   const missing = S.aggregate([row({ eventCoverage: "incomplete" })], "expPlayerOffside");
   assert.equal(missing.total, null);
 

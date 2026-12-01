@@ -1,8 +1,8 @@
 // ==========================================
-// PANDAMETRICS V4.1 - DASHBOARD UI
+// PANDAMETRICS V5 - DASHBOARD UI
 // ==========================================
 //
-// Rendering only: all numbers come from PandaInsights / PandaStats.
+// Rendering only: all numbers come from PandaInsights / PandaMatchday / PandaStats.
 // Every interpolated string goes through esc().
 
 (function () {
@@ -10,6 +10,7 @@
 
   const S = PandaStats;
   const I = PandaInsights;
+  const M = PandaMatchday;
 
   const VIEWS = [
     ["overview", "🐼 Panda Den"],
@@ -20,15 +21,33 @@
     ["awards", "🌟 Awards"]
   ];
 
-  // Which global filters each section uses, shown under the filters.
+  // Which global filters each section (and subtab) uses, shown under the filters.
   const FILTER_NOTES = {
-    overview: "Everything follows the filters. The noticeboard is the last complete week for the selected club and position, so it ignores the period.",
-    rankings: "",
+    overview: "The matchday report covers a whole night for the selected club, so it ignores the period and position. Everything else follows the filters; form ignores the period.",
+    rankings: {
+      scores: "",
+      rivalries: "Club rivalries compare all three clubs, so they ignore the club filter. Period applies; position only changes the player-by-club table."
+    },
     evolution: "Form (last 5 vs previous 5) ignores the period filter.",
-    lab: "Badges follow the filters. Form ignores the period filter.",
-    squad: "Badges follow the filters. Form and the build advisor use every match for the selected club and position.",
-    awards: "Selected period follows all three filters. Weekly Bamboo is the noticeboard's week for the selected club and position."
+    lab: "Stats, style and badges follow the filters. Form ignores the period; personal bests are all-time for the selected club and position.",
+    squad: {
+      cards: "Badges follow the filters. Form and the build advisor use every match for the selected club and position.",
+      chemistry: "Chemistry follows the club and period. Position is ignored: a partnership counts every match two players shared, whatever their roles.",
+      archetypes: "Archetype usage follows the club and period. Position is ignored so every role shows."
+    },
+    awards: {
+      week: "Weekly Bamboo is the last complete week for the selected club and position, so it ignores the period.",
+      period: "Selected-period awards follow all three filters.",
+      records: "Records are all-time for the selected club and position, so they ignore the period."
+    }
   };
+
+  function filterNote() {
+    const note = FILTER_NOTES[state.view];
+    if (typeof note === "string") return note;
+    const sub = state.view === "rankings" ? state.rankTab : state.view === "squad" ? state.squadTab : state.awardsScope;
+    return note[sub] || "";
+  }
 
   const state = Object.assign({}, I.DEFAULT_STATE, {
     view: "overview",
@@ -36,6 +55,11 @@
     player: null,
     evoMode: window.matchMedia && window.matchMedia("(max-width: 700px)").matches ? "mini" : "squad",
     awardsScope: "week",
+    rankTab: "scores",
+    squadTab: "cards",
+    rivalWindow: "common",
+    session: null,
+    pair: null,
     scrollTo: null
   });
 
@@ -113,7 +137,7 @@
   }
 
   function badgeChips(badges) {
-    return (badges || []).map(b => `<span class="chip persona" title="${esc(num(b.index, 1))}× typical for their positions${b.winner ? " · award winner" : ""}">${esc(b.title)}</span>`).join("");
+    return (badges || []).map(b => `<span class="chip persona" title="${b.byCount ? "Award winner" : esc(num(b.index, 1)) + "× typical for their positions" + (b.winner ? " · award winner" : "")}">${esc(b.title)}</span>`).join("");
   }
 
   function scoreButton(id, score, cls) {
@@ -212,7 +236,7 @@
     const clubs = Object.entries(prepared.clubs);
     const opt = (value, label, current) => `<option value="${esc(value)}" ${String(value) === String(current) ? "selected" : ""}>${esc(label)}</option>`;
     const changed = state.club !== "all" || state.period !== "all" || state.group !== "all";
-    const note = FILTER_NOTES[state.view];
+    const note = filterNote();
     $("filters").innerHTML = `
       <div class="filters">
         <label>Club<select data-filter="club">${opt("all", "All clubs", state.club)}${clubs.map(([id, name]) => opt(id, name, state.club)).join("")}</select></label>
@@ -257,7 +281,9 @@
 
   function awardCard(a) {
     const cls = a.kind === "personality" ? "persona" : a.shame ? "shame" : "";
-    const why = a.winner ? statLines(a.stats) : `<div class="muted small">${a.kind === "personality" ? "Nobody stood out enough (needs 1.25× typical for their positions)." : "No eligible winner yet."}</div>`;
+    const none = a.byCount ? "Nobody has done it yet in this filter."
+      : a.kind === "personality" ? "Nobody stood out enough (needs 1.25× typical for their positions)." : "No eligible winner yet.";
+    const why = a.winner ? statLines(a.stats) : `<div class="muted small">${none}</div>`;
     const footer = [
       a.shame && a.advice && a.winner ? "Redemption plan: " + esc(a.advice) : "",
       a.note ? esc(a.note) : "",
@@ -267,21 +293,97 @@
       <div class="award-title">${esc(a.title)} ${a.experimental ? '<span class="badge exp" title="Uses an unverified community event mapping">🧪 Experimental data</span>' : ""}</div>
       <div class="award-player">${a.winner ? `<button class="name-link" data-player="${esc(a.winner.id)}">${esc(a.winner.name)}</button>` : "—"}</div>
       <div class="award-number">${a.value ? esc(a.value) : ""}</div>
+      ${a.winner && a.quip ? `<div class="award-quip">${esc(a.quip)}</div>` : ""}
       <div class="award-description">${esc(a.description)}</div>
       ${why}
       ${footer ? `<div class="award-footer">${footer}</div>` : ""}
     </div>`;
   }
 
-  function miniAward(a) {
-    return `<button class="mini-award ${a.kind === "personality" ? "persona" : a.shame ? "shame" : ""}" data-goto="awards">
-      <div class="muted small">${esc(a.title)}${a.experimental ? " 🧪" : ""}</div>
-      <div class="name">${a.winner ? esc(a.winner.name) : "—"}</div>
-      <div class="muted small">${a.value ? esc(a.value) : "No eligible player"}</div>
-    </button>`;
+  // ------------------------------------------------------------- overview
+
+  function dayLabel(unix) {
+    return new Date(unix * 1000).toLocaleDateString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "short" });
   }
 
-  // ------------------------------------------------------------- overview
+  function compactAward(a) {
+    const cls = a.kind === "personality" ? "persona" : a.shame ? "shame" : "";
+    const line = a.quip
+      || (["pandaOfWeek", "shotgunTarget"].includes(a.key) ? "Panda Score " + a.value + " · " + a.sample : "")
+      || (a.stats[0] && a.stats[0].text) || "";
+    return `<div class="award mini ${cls}">
+      <div class="award-title">${esc(a.title)}${a.experimental ? ' <span class="badge exp" title="Uses an unverified community event mapping">🧪</span>' : ""}</div>
+      <div class="award-player"><button class="name-link" data-player="${esc(a.winner.id)}">${esc(a.winner.name)}</button></div>
+      ${line ? `<div class="award-quip">${esc(line)}</div>` : ""}
+    </div>`;
+  }
+
+  function performance(p, cls) {
+    return `<div class="standout ${cls}">
+      <b class="score-pill ${cls}">${num(p.score, 0)}</b>
+      <div class="grow"><button class="name-link" data-player="${esc(p.id)}">${esc(p.name)}</button>
+        <span class="muted small">${esc(S.GROUP_LABELS[p.group] || p.group)} · ${esc(p.match)}</span>
+        ${p.line ? `<div class="small muted">${esc(p.line)}</div>` : ""}</div>
+    </div>`;
+  }
+
+  function brokenRecordRow(r) {
+    return `<div class="record-row">
+      <span class="chip ${r.scope === "squad" ? "good" : "persona"}">${r.scope === "squad" ? "🏅 Squad record" : "⭐ Personal best"}</span>
+      <span><b>${esc(r.label)}</b>: <button class="name-link" data-player="${esc(r.id)}">${esc(r.name)}</button> ${esc(r.display)}
+      <span class="muted small">vs ${esc(r.opponent || "?")} · previous best ${esc(r.previousDisplay)}</span></span>
+    </div>`;
+  }
+
+  function matchdayPanel(md) {
+    const s = md.session;
+    if (!s) {
+      return `<div class="panel matchday"><div class="eyebrow">🌙 LAST NIGHT'S CARNAGE</div><p>No official matches for this club yet. The first session report appears after the first synced match.</p></div>`;
+    }
+    const rec = s.record;
+    const h = s.headline;
+    const options = md.sessions.map(x => `<option value="${esc(x.id)}" ${x.id === s.id ? "selected" : ""}>${esc(dateLabel(x.start * 1000, true))} · ${x.matches} match${x.matches === 1 ? "" : "es"}</option>`).join("");
+    const headline = [h.panda, h.shotgun, h.goldenBoot, h.assistKing, h.passionate].filter(a => a && a.winner).map(compactAward).join("");
+    const best = s.standouts.best.map(p => performance(p, "hi")).join("");
+    const worst = s.standouts.worst.map(p => performance(p, "lo")).join("");
+    const sp = s.surprise;
+    const surprise = sp ? `<div class="note">${sp.change > 0 ? "😲 <b>Biggest surprise</b>" : "🥶 <b>Off night</b>"}: <button class="name-link" data-player="${esc(sp.id)}">${esc(sp.name)}</button> averaged <b>${num(sp.tonight, 0)}</b> over ${sp.matches} match${sp.matches === 1 ? "" : "es"} against a usual ${num(sp.usual, 0)} from ${sp.history} earlier matches (${signed(sp.change, 0)}).</div>` : "";
+    const matches = s.matches.map(m => `
+      <div class="match-row">
+        <span class="form ${esc(m.result)}">${esc((m.result || "?")[0].toUpperCase())}</span>
+        <span class="grow">${esc(prepared.clubs[m.clubId] || m.clubId)} <span class="muted">vs</span> ${esc(m.opponentName)}</span>
+        <b>${m.goals}–${m.goalsAgainst}</b>
+        <span class="muted small">${dateLabel(m.timestampUnix * 1000, true)}${m.matchType === "playoffMatch" ? " · Playoff" : ""}</span>
+      </div>`).join("");
+    return `<div class="panel matchday">
+      <div class="eyebrow">${s.position === 0 ? "🌙 LAST NIGHT'S CARNAGE" : "📼 FROM THE ARCHIVE"}</div>
+      <div class="session-nav">
+        <button data-session="${esc(s.older || "")}" ${s.older ? "" : "disabled"} aria-label="Older session">◀</button>
+        <select id="sessionPick" aria-label="Pick a session">${options}</select>
+        <button data-session="${esc(s.newer || "")}" ${s.newer ? "" : "disabled"} aria-label="Newer session">▶</button>
+      </div>
+      <h2>${esc(dayLabel(s.start))} · ${esc(s.clubs.join(" + "))}</h2>
+      <div class="scoreline">
+        <span><b>${rec.played}</b>played</span><span><b>${rec.wins}-${rec.draws}-${rec.losses}</b>W-D-L</span>
+        <span><b>${num(rec.winRate, 0)}%</b>wins</span><span><b>${rec.goalsFor}–${rec.goalsAgainst}</b>goals</span>
+      </div>
+      ${headline ? `<div class="award-grid compact">${headline}</div>` : '<p class="small">Nobody played enough matches tonight for awards.</p>'}
+      ${best || worst ? `<div class="grid two standouts">
+        <div><h3>🌟 Standout performances</h3>${best || '<div class="muted small">Nobody hit 60 tonight.</div>'}</div>
+        <div><h3>🫠 Ones to forget</h3>${worst || '<div class="muted small">Nobody dipped under 40. Respectable.</div>'}</div>
+      </div>` : ""}
+      ${surprise}
+      ${s.records.length ? `<h3>🏅 Records broken</h3>${s.records.slice(0, 4).map(brokenRecordRow).join("")}${s.records.length > 4 ? `<div class="muted small">+${s.records.length - 4} more personal bests</div>` : ""}` : ""}
+      ${s.fun.length ? `<h3>🎭 Tonight's characters</h3><div class="award-grid compact">${s.fun.map(compactAward).join("")}</div>` : ""}
+      <div class="share">
+        <button id="copyShare">📋 Copy for the group chat</button>
+        <span id="copyStatus" class="muted small" role="status"></span>
+        <details><summary>Preview the message</summary><textarea id="shareText" readonly rows="12">${esc(s.share)}</textarea></details>
+      </div>
+      <details><summary>${rec.played} match${rec.played === 1 ? "" : "es"} in this session</summary>${matches}</details>
+      <p class="small muted">A session is every match with less than ${md.gapHours} hours between them. Awards need ${s.minMatches}+ matches that night (${s.eligible} eligible); Shotgun Target needs two eligible players. Standouts are single-match Panda Scores of 60+ or under 40.</p>
+    </div>`;
+  }
 
   function formRow(p, metricKey) {
     return `<div class="form-row">
@@ -307,7 +409,10 @@
       </div>`).join("") || empty("No official matches in this filter.", "Try All clubs or All recorded.", "🏟️");
 
     const pick = key => bamboo.week ? bamboo.awards.hall.concat(bamboo.awards.shame).find(a => a.key === key) : null;
-    const headline = ["pandaOfWeek", "shotgunTarget"].map(pick).filter(Boolean).concat(ch.funny);
+    const weekWinner = (key, icon) => {
+      const a = pick(key);
+      return a && a.winner ? `<span>${icon} <button class="name-link" data-player="${esc(a.winner.id)}">${esc(a.winner.name)}</button> <span class="muted small">${esc(a.value)}</span></span>` : "";
+    };
 
     const recent = o.recent.map(m => `
       <div class="match-row">
@@ -318,15 +423,13 @@
       </div>`).join("");
 
     $("overview").innerHTML = `
-      <div class="panel bamboo clubhouse">
-        <div class="eyebrow">🏟️ THE CLUBHOUSE NOTICEBOARD</div>
-        ${bamboo.week ? `
-          <h2>Week of ${dateLabel(bamboo.start)} – ${dateLabel(bamboo.end)}</h2>
-          <p>${bamboo.matches} official matches · <b>${bamboo.record.wins}W ${bamboo.record.draws}D ${bamboo.record.losses}L</b> · weekly winners need ${bamboo.minMatches}+ matches that week</p>
-          <div class="mini-awards">${headline.map(miniAward).join("")}</div>
-          <button class="link" data-goto="awards" data-goto-scope="week">Every weekly award and personality →</button>
-        ` : "<p>No complete week with official matches yet. Weekly winners appear after the first full Monday–Sunday week.</p>"}
-      </div>
+      ${matchdayPanel(M.matchday(prepared, state, new Date(), state.session))}
+
+      ${bamboo.week ? `<div class="panel bamboo-strip">
+        <span>🎋 <b>Weekly Bamboo</b> <span class="muted small">${dateLabel(bamboo.start)} – ${dateLabel(bamboo.end)} · ${bamboo.record.wins}W ${bamboo.record.draws}D ${bamboo.record.losses}L</span></span>
+        ${weekWinner("pandaOfWeek", "🐼")}${weekWinner("shotgunTarget", "🎯")}
+        <button class="link" data-goto="awards" data-goto-scope="week">Every weekly award →</button>
+      </div>` : ""}
 
       <div class="grid two">
         <div class="panel"><h3>🔥 In form</h3><p class="small">Average Panda Score, last 5 matches vs the 5 before.</p>${ch.hot.map(p => formRow(p, "pandaScore")).join("") || '<div class="muted small">Nobody is on a clear upswing (needs +3 over 3+ matches in both windows).</div>'}</div>
@@ -424,8 +527,14 @@
     const catButtons = rk.categories.map(c =>
       `<button data-category="${esc(c.key)}" class="${state.category === c.key ? "active" : ""}">${esc(c.label)}</button>`).join("");
 
+    const tabs = subtabs([["scores", "🏆 Players"], ["rivalries", "🏟️ Club rivalries"]], state.rankTab, "rankTab");
+    if (state.rankTab === "rivalries") {
+      $("rankings").innerHTML = `<h2>🏆 Rankings</h2>${tabs}${rivalriesView()}`;
+      return;
+    }
     $("rankings").innerHTML = `
-      <h2>🏆 Panda Score standings</h2>
+      <h2>🏆 Rankings</h2>${tabs}
+      <h2>Panda Score standings</h2>
       <p>Position-adjusted overall performance.${esc(groupNote)} A player needs ${state.minMatches} scored matches before they are ranked. Tap a score to see why.</p>
       ${scoreExplainer()}
       <div class="panel">${scored || `<div class="muted">No player has ${state.minMatches} scored matches in this filter yet. Try a longer period.</div>`}</div>
@@ -433,6 +542,80 @@
       <h2>Category leaderboards</h2>
       <div class="buttons scroll">${catButtons}</div>
       ${rk.categoryRankings(state.category).map(metricPanel).join("")}`;
+  }
+
+  function subtabs(tabs, current, key) {
+    return `<div class="buttons subtabs" role="tablist">${tabs.map(([k, l]) =>
+      `<button data-subtab="${esc(key)}:${esc(k)}" class="${current === k ? "active" : ""}" role="tab" aria-selected="${current === k}">${esc(l)}</button>`).join("")}</div>`;
+  }
+
+  function recordLine(r) {
+    const n = r.played === undefined ? r.matches : r.played;
+    return n ? `${r.wins}W ${r.draws}D ${r.losses}L · ${num(r.winRate, 0)}% wins` : "—";
+  }
+
+  function sampleLine(r, min) {
+    if (!r.matches) return "never";
+    return r.matches < min ? `only ${r.matches} match${r.matches === 1 ? "" : "es"}, too few to judge` : `${recordLine(r)} over ${r.matches}`;
+  }
+
+  function rivalriesView() {
+    const rv = M.rivalries(prepared, state, new Date(), state.rivalWindow);
+    const ranked = rv.clubs.filter(c => c.qualified);
+    const leader = (valueOf, low) => {
+      const list = ranked.filter(c => valueOf(c) !== null && valueOf(c) !== undefined);
+      if (list.length < 2) return null;
+      return list.slice().sort((a, b) => low ? valueOf(a) - valueOf(b) : valueOf(b) - valueOf(a))[0].id;
+    };
+    const leads = {
+      winRate: leader(c => c.record.winRate),
+      attack: leader(c => c.record.goalsForPerMatch),
+      defence: leader(c => c.record.goalsAgainstPerMatch, true),
+      passing: leader(c => c.output.passAccuracy)
+    };
+    const crown = (key, id) => leads[key] === id ? " 👑" : "";
+    const card = c => {
+      const o = c.output;
+      return `<div class="panel club rival${c.qualified ? "" : " thin"}">
+        <h3>${esc(c.name)}</h3>
+        ${c.record.played ? `
+          <div class="record"><b>${c.record.wins}</b>W <b>${c.record.draws}</b>D <b>${c.record.losses}</b>L</div>
+          <div class="win-rate">${bar(c.record.winRate)}<span>${num(c.record.winRate, 0)}% wins${crown("winRate", c.id)}</span></div>
+          <table class="weights compare">
+            <tr><th>Scored</th><td>${num(c.record.goalsForPerMatch, 2)} per match${crown("attack", c.id)}</td></tr>
+            <tr><th>Conceded</th><td>${num(c.record.goalsAgainstPerMatch, 2)} per match${crown("defence", c.id)}</td></tr>
+            <tr><th>League</th><td>${recordLine(c.league)}</td></tr>
+            <tr><th>Playoffs</th><td>${recordLine(c.playoff)}</td></tr>
+            <tr><th>Passing</th><td>${num(o.passAccuracy, 1)}% · ${num(o.passesPerMatch, 0)} completed per match${crown("passing", c.id)}</td></tr>
+            <tr><th>Attacking</th><td>${num(o.shotsPerMatch, 1)} shots per match</td></tr>
+            <tr><th>Defending</th><td>${num(o.tacklesPerMatch, 1)} tackles won per match (${num(o.tackleSuccess, 0)}%)${o.interceptionsPerMatch === null ? "" : ` · ${num(o.interceptionsPerMatch, 1)} interceptions <span class="muted small">(${o.eventMatches} of ${o.matchesWithRows} matches with full logs)</span>`}</td></tr>
+          </table>
+          <div class="muted small">Recent form</div><div class="forms" style="margin-bottom:6px">${formChips(c.form)}</div>
+          ${c.best ? `<div class="small">🥳 Best: ${esc(c.best.label)} <span class="muted">${esc(dateLabel(c.best.when))}</span></div>` : ""}
+          ${c.worst ? `<div class="small">😬 Worst: ${esc(c.worst.label)} <span class="muted">${esc(dateLabel(c.worst.when))}</span></div>` : ""}
+          ${c.qualified ? "" : `<div class="chip">Under ${rv.minMatches} matches: indicative only</div>`}`
+        : '<div class="muted small">No official matches in this window.</div>'}
+      </div>`;
+    };
+    const players = rv.players.map(p => `<div class="form-row">
+      <button class="name-link" data-player="${esc(p.id)}">${esc(p.name)}</button>
+      <span class="chips">${p.clubs.map(c => `<span class="chip">${esc(c.name)}: ${c.score === null ? "—" : num(c.score, 0)} <small>(${c.appearances} apps · ${num(c.winRate, 0)}% wins · ${num(c.goalInvolvementsPerMatch, 1)} G+A)</small></span>`).join("")}</span>
+    </div>`).join("");
+    const windowNote = rv.window
+      ? `Trimmed to ${dateLabel(rv.window.from)} – ${dateLabel(rv.window.to)}, when every club with ${rv.minMatches}+ matches was playing, so no club is judged on an older era.`
+      : rv.windowMode === "common" && rv.commonPossible ? "The clubs never overlapped in time, so this shows every match in the period." : "Every match in the selected period.";
+    return `
+      <p>Win rates, goals and team output for the three clubs over the same dates. Friendlies are always excluded; 👑 marks the leader among clubs with ${rv.minMatches}+ matches.</p>
+      <div class="buttons">
+        <button data-rival="common" class="${rv.windowMode === "common" ? "active" : ""}">📏 Same dates</button>
+        <button data-rival="all" class="${rv.windowMode === "all" ? "active" : ""}">🗓️ Whole period</button>
+      </div>
+      <p class="small">${esc(windowNote)}</p>
+      <div class="grid">${rv.clubs.map(card).join("")}</div>
+      <div class="panel"><h3>🔀 Players across clubs</h3>
+        <p class="small">Average match Panda Score per club (already adjusted for position), for players with ${rv.minMatches}+ matches at two or more clubs. Biggest gap first. Different team-mates and opponents play a part too.</p>
+        ${players || '<div class="muted small">Nobody has enough matches at two clubs in this window.</div>'}
+      </div>`;
   }
 
   // ------------------------------------------------------------ evolution
@@ -586,6 +769,58 @@
     </div>`;
   }
 
+  function styleItem(i) {
+    let main = "—";
+    let detail = "";
+    let peer = "";
+    if (i.type === "severity") {
+      if (!i.counts) return `<div class="metric-card provisional"><div class="metric-label">${esc(i.label)}</div><div class="metric-detail">${esc(i.needs)}</div></div>`;
+      return `<div class="metric-card"><div class="metric-label">${esc(i.label)}</div>
+        <div class="severity">${i.counts.map((n, k) => `<span title="Severity ${k + 1}: ${n} flags"><i style="height:${Math.max(4, n / Math.max(...i.counts) * 40).toFixed(0)}px"></i>${k + 1}</span>`).join("")}</div>
+        <div class="metric-detail">${i.total} graded flags in ${i.matches} matches, mildest (1) to worst (5).</div></div>`;
+    }
+    if (i.type === "creative") {
+      main = i.per90 !== null ? num(i.per90, 2) + " /90" : num(i.perMatch, 2) + " /match";
+      detail = i.matches ? `${i.total} in ${i.matches} matches · ${num(i.perMatch, 2)}/match` : "No matches with a complete event log.";
+    } else if (i.type === "count") {
+      if (i.value !== null) {
+        main = num(i.value, 2) + " " + i.unit;
+        detail = `${i.total} total · ${num(i.perMatch, 2)}/match`;
+        if (i.expected !== null && i.expected !== undefined) peer = `Typical for your positions: ${num(i.expected, 2)} ${i.unit}`;
+      } else detail = i.needs;
+    } else if (i.value !== null) {
+      main = num(i.value, 1) + i.unit;
+      detail = `${i.numerator} of ${i.denominator} ${i.denLabel} · ${i.matches} matches`;
+      if (i.expected !== null && i.expected !== undefined) peer = `Typical for your positions: ${num(i.expected, 1)}${i.unit}`;
+    } else detail = i.needs;
+    return `<div class="metric-card ${i.value === null ? "provisional" : ""}">
+      <div class="metric-label">${esc(i.label)} ${i.confidence ? badge(i.confidence) : ""}</div>
+      <div class="metric-value">${esc(main)}</div>
+      ${i.description ? `<div class="metric-detail">${esc(i.description)}</div>` : ""}
+      <div class="metric-detail">${esc(detail)}</div>
+      ${peer ? `<div class="peer">${esc(peer)}</div>` : ""}
+    </div>`;
+  }
+
+  function stylePanel(sections) {
+    return `<details class="panel" id="style"><summary><b>🎨 Playing style</b> <span class="muted small">how you play, not how well</span></summary>
+      <p class="small">Built from existing EA counters only. Shares divide counters from the same source on matches with a complete event log, and "typical" uses the same mix of positions you actually played. Overlapping counters are never added together.</p>
+      ${sections.map(sec => `<h3>${esc(sec.label)}</h3><div class="metric-grid">${sec.items.map(styleItem).join("")}</div>`).join("")}
+    </details>`;
+  }
+
+  function personalBestsPanel(pb) {
+    const rows = pb.singleMatch.filter(r => r.value !== null).map(r => `<div class="form-row">
+      <span>${esc(r.label)}</span>
+      <span><b>${esc(r.display)}</b> <span class="muted small">${esc(dateLabel(r.when))} · ${esc(r.club)} ${esc(r.score || "")} vs ${esc(r.opponent || "?")}${r.detail ? " · " + esc(r.detail) : ""}</span></span>
+    </div>`).join("");
+    const streaks = pb.streaks.filter(x => x.run).map(x => `<span class="chip ${x.run.current ? "good" : ""}" title="${esc(dateLabel(x.run.from))} – ${esc(dateLabel(x.run.to))}">${esc(x.short)}: ${x.run.length}${x.run.current ? " · live" : ""}</span>`).join("");
+    return `<div class="panel"><h3>🏅 Personal bests</h3>
+      ${rows || '<div class="muted small">No personal bests recorded yet.</div>'}
+      ${streaks ? `<div class="chips">${streaks}</div>` : ""}
+    </div>`;
+  }
+
   function renderLab() {
     const l = model.lab;
     if (!l) {
@@ -593,6 +828,8 @@
       return;
     }
     state.player = l.id;
+    const now = new Date();
+    const playerRows = S.filterRows(prepared.rows, I.filtersFor(state, now)).filter(r => String(r.playerId) === l.id);
     const sc = l.score;
     const options = l.players.map(p => `<option value="${esc(p.id)}" ${p.id === l.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
     const list = (items, cls) => items.length ? items.map(x => `<span class="chip ${cls}">${esc(x.label)} · ${num(x.percentile, 0)}th pct</span>`).join("") : '<span class="muted">Not enough data</span>';
@@ -625,6 +862,8 @@
       ${formPanel(l.form)}
       ${explainPanel(l.explanation)}
       <div class="panel"><h3>🎓 Personal coaching</h3>${tips}</div>
+      ${personalBestsPanel(M.personalRecords(prepared, state, now, l.id))}
+      ${stylePanel(M.playingStyle(prepared, playerRows))}
       <div class="panel"><h3>🧬 Passing DNA <span class="badge med">Estimate</span></h3><p class="small">Share and estimated completion by direction over ${p.matches} matches with full event data. EA records the direction of almost every completed pass but not of every failed one, so ${num(p.unrecordedFailed, 0)} failed passes without a direction are shared across directions in proportion to the recorded failures. The raw recorded rate, which reads high, is in brackets.</p>${p.matches ? dna : '<div class="muted small">No matches with full event data.</div>'}</div>
       ${l.categories.map(c => `<div class="panel"><h3>${esc(c.label)}</h3>${c.note ? `<p class="small">${esc(c.note)}</p>` : ""}<div class="metric-grid">${c.metrics.map(labMetric).join("")}</div></div>`).join("")}`;
 
@@ -644,9 +883,19 @@
   }
 
   function advisorPanel(adv) {
-    const usage = adv.usage.length ? `<table class="weights arch"><tr><th>Archetype</th><th>Apps</th><th>Avg score</th></tr>${adv.usage.map(u =>
-      `<tr><td>${archetypeLabel(u)}${u.proven ? ' <span class="chip good">Proven</span>' : ""}</td><td>${u.appearances}</td><td>${u.scoredMatches ? num(u.averageScore, 0) + ` <span class="muted small">(${u.scoredMatches})</span>` : "—"}</td></tr>`).join("")}</table>`
+    const stat = (u, key) => {
+      const x = u.stats.find(st => st.key === key);
+      return x && x.value !== null ? num(x.value, x.unit === "%" ? 0 : 2) + x.unit : "—";
+    };
+    const usage = adv.usage.length ? `<div class="table-wrap"><table class="weights arch"><tr><th>Archetype</th><th>Apps</th><th>Panda Score by role</th><th>G /m</th><th>A /m</th><th>Pass</th><th>Int /m</th><th>Lost /m</th></tr>${adv.usage.map(u =>
+      `<tr><td>${archetypeLabel(u)}${u.proven ? ' <span class="chip good">Proven</span>' : ""}</td><td>${u.appearances}</td>
+        <td>${u.scoreByGroup.map(g => `${esc(g.group)} ${num(g.average, 0)} <span class="muted small">(${g.matches})</span>`).join("<br>") || "—"}</td>
+        <td>${stat(u, "goals")}</td><td>${stat(u, "assists")}</td><td>${stat(u, "passAccuracy")}</td><td>${stat(u, "interceptions")}</td><td>${stat(u, "possessionLost")}</td></tr>`).join("")}</table></div>`
       : '<div class="muted small">No archetype recorded yet.</div>';
+    const observed = [
+      adv.mostUsed ? `<span class="chip">Most used: ${archetypeLabel(adv.mostUsed)} · ${adv.mostUsed.appearances} apps</span>` : "",
+      adv.bestPerforming ? `<span class="chip good">Best observed: ${archetypeLabel(adv.bestPerforming)} · ${num(adv.bestPerforming.average, 0)} as ${esc(S.GROUP_LABELS[adv.bestPerforming.group].toLowerCase())} (${adv.bestPerforming.matches})</span>` : ""
+    ].join("");
     const change = adv.change ? (adv.change.ready
       ? `<div class="note">Switched ${archetypeLabel(adv.change.from)} → ${archetypeLabel(adv.change.to)} on ${esc(dateLabel(adv.change.when))}: ${num(adv.change.before.average, 0)} avg over ${adv.change.before.matches} matches before, ${num(adv.change.after.average, 0)} over ${adv.change.after.matches} after (${signed(adv.change.change, 1)}).</div>`
       : `<div class="muted small">Last switch ${archetypeLabel(adv.change.from)} → ${archetypeLabel(adv.change.to)}: ${esc(adv.change.needs)}.</div>`) : "";
@@ -661,7 +910,7 @@
     return `<details class="advisor"><summary>🧭 Archetype & Build Advisor${adv.status === "ok" ? ` · ${esc(adv.confidence)} confidence` : ""}</summary>
       ${adv.status === "ok" ? `<p class="small">Based on ${adv.scoredInMain} scored ${esc(S.GROUP_LABELS[adv.mainGroup].toLowerCase())} matches, compared with other ${esc(S.GROUP_LABELS[adv.mainGroup].toLowerCase())}s. Confidence: Low under ${I.ADVISOR.medium}, Medium ${I.ADVISOR.medium}–${I.ADVISOR.high - 1}, High ${I.ADVISOR.high}+. "Proven" means ${I.ADVISOR.proven}+ scored matches with that archetype; "Predicted" is a style match from your stats.</p>` : ""}
       ${recs}
-      <div class="muted small">Archetypes used</div>${usage}
+      <div class="muted small">Observed: archetypes used (per match; Panda Score only compared within a role)</div>${observed ? `<div class="chips">${observed}</div>` : ""}${usage}
       ${change}
       <p class="small muted">${esc(adv.note)}</p>
     </details>`;
@@ -685,10 +934,110 @@
         ${p.positives.length || p.negatives.length ? `<div class="key-stats">${p.positives.map(c => keyStat(c, true)).join("")}${p.negatives.map(c => keyStat(c, false)).join("")}</div>` : ""}
         ${advisorPanel(p.advisor)}
       </div>`).join("");
+    const tabs = subtabs([["cards", "🃏 Cards"], ["chemistry", "🤝 Chemistry"], ["archetypes", "🧩 Archetypes"]], state.squadTab, "squadTab");
+    if (state.squadTab !== "cards") {
+      $("squad").innerHTML = `<h2>🃏 Squad & Builds</h2>${tabs}${state.squadTab === "chemistry" ? chemistryView() : archetypesView()}`;
+      return;
+    }
     $("squad").innerHTML = `
-      <h2>🃏 Squad & Builds</h2>
+      <h2>🃏 Squad & Builds</h2>${tabs}
       <p>Cards use match performance. EA reports only the position group (attacker, midfielder, defender) for each match, so comparisons are by group, not exact position. Fewer than 5 matches in a group is tentative. Build attributes, PlayStyles and portraits aren't available from EA.</p>
       <div class="grid cards">${cards || empty("No players for these filters.", "Pick All clubs or a longer period.", "🃏")}</div>`;
+  }
+
+  function nameList(players) {
+    return players.map(x => `<button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button>`).join(" & ");
+  }
+
+  function partnershipCard(a) {
+    return `<div class="award persona">
+      <div class="award-title">${esc(a.title)}</div>
+      <div class="award-player">${a.winner ? nameList(a.players) : "—"}</div>
+      <div class="award-number">${a.value ? esc(a.value) : ""}</div>
+      <div class="award-description">${esc(a.description)}</div>
+      ${a.winner ? statLines(a.stats) : '<div class="muted small">No partnership clears the bar yet.</div>'}
+      ${a.sample ? `<div class="award-footer"><span class="muted">${esc(a.sample)}</span></div>` : ""}
+    </div>`;
+  }
+
+  function shortName(name) {
+    const text = String(name || "");
+    return text.length > 9 ? text.slice(0, 8) + "…" : text;
+  }
+
+  function pairRow(p, value) {
+    return `<div class="form-row"><span>${nameList(p.players)}</span>
+      <span class="muted small">${p.wins}W ${p.draws}D ${p.losses}L · ${num(p.goalsForPerMatch, 1)}–${num(p.goalsAgainstPerMatch, 1)} per match · ${p.matches} together</span>
+      <b>${esc(value)}</b></div>`;
+  }
+
+  function chemistryView() {
+    const ch = M.chemistry(prepared, state, new Date());
+    const t = ch.thresholds;
+    const mp = ch.matrix.players;
+    const color = rate => `hsl(${Math.round(rate * 1.2)}, 55%, ${28 + Math.round(Math.abs(rate - 50) / 10)}%)`;
+    const matrix = mp.length >= 2 ? `<div class="matrix-wrap"><table class="matrix">
+      <tr><th></th>${mp.map(p => `<th scope="col" title="${esc(p.name)}">${esc(shortName(p.name))}</th>`).join("")}</tr>
+      ${mp.map((a, i) => `<tr><th scope="row"><button class="name-link" data-player="${esc(a.id)}">${esc(shortName(a.name))}</button></th>${ch.matrix.cells[i].map((c, j) => {
+        if (!c) return '<td class="self"></td>';
+        const label = `${a.name} + ${mp[j].name}: ${c.shared} matches together${c.winRate === null ? "" : ", " + num(c.winRate, 0) + "% wins"}`;
+        return `<td><button class="cell${c.qualified ? "" : " thin"}${state.pair === c.key ? " picked" : ""}" data-pair="${esc(c.key)}" title="${esc(label)}" aria-label="${esc(label)}" ${c.qualified ? `style="background:${color(c.winRate)}"` : ""}>${c.qualified ? num(c.winRate, 0) + "%" : "·"}<small>${c.shared}</small></button></td>`;
+      }).join("")}</tr>`).join("")}
+    </table></div>` : '<div class="muted small">Needs at least two players with ' + t.minShared + '+ matches in this filter.</div>';
+
+    const picked = state.pair ? ch.pairs.find(p => p.key === state.pair) : null;
+    const pairDetail = picked ? `<div class="note"><b>${nameList(picked.players)}</b> · ${picked.matches} matches together${picked.qualified ? "" : ` (under ${t.minShared}: indicative only)`}<br>
+      ${picked.wins}W ${picked.draws}D ${picked.losses}L (${num(picked.winRate, 0)}% wins) · ${num(picked.goalsForPerMatch, 2)} scored and ${num(picked.goalsAgainstPerMatch, 2)} conceded per match · ${num(picked.involvementsPerMatch, 2)} combined goals + assists per match<br>
+      <span class="muted small">${esc(picked.players[0].name)} without ${esc(picked.players[1].name)}: ${sampleLine(picked.aWithout, t.minWithout)} · ${esc(picked.players[1].name)} without ${esc(picked.players[0].name)}: ${sampleLine(picked.bWithout, t.minWithout)}</span></div>` : "";
+
+    const q = ch.qualifiedPairs;
+    const best = q.slice(0, 5).map(p => pairRow(p, num(p.winRate, 0) + "%")).join("");
+    const worst = q.length > 5 ? q.slice(-3).reverse().map(p => pairRow(p, num(p.winRate, 0) + "%")).join("") : "";
+    const attack = ch.attacking.map(p => pairRow(p, num(p.involvementsPerMatch, 2) + " G+A")).join("");
+    const ww = ch.withWithout.filter(x => x.ready).map(x => `<div class="form-row"><button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button>
+      <span class="muted small">with: ${recordLine(x.with)} over ${x.with.matches} · without: ${recordLine(x.without)} over ${x.without.matches}</span>
+      ${trendChip({ direction: x.diff > 0 ? "up" : x.diff < 0 ? "down" : "steady", good: x.diff > 0 ? true : x.diff < 0 ? false : null }, x.diff, 0, " pts")}</div>`).join("");
+    const lineups = ch.lineups.map(l => `<div class="form-row"><span>${nameList(l.players)}</span><span class="muted small">${l.wins}W ${l.draws}D ${l.losses}L · ${l.matches} matches</span><b>${num(l.winRate, 0)}%</b></div>`).join("");
+    const combos = ch.combos.map(c => `<div class="form-row"><span>${c.players.map(x => `<button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button> <span class="chip grp ${esc(x.group)}">${esc(x.group)}</span>`).join(" + ")}</span><span class="muted small">${c.matches} matches</span><b>${num(c.winRate, 0)}%</b></div>`).join("");
+
+    return `
+      <p>Who wins together? Built from shared match ids: two players count as a partnership in every match they both played for the same club. Squad win rate in this filter: <b>${num(ch.overall.winRate, 0)}%</b> over ${ch.overall.matches} matches.</p>
+      <div class="award-grid">${ch.awards.map(partnershipCard).join("")}</div>
+      <div class="panel"><h3>🧪 Chemistry matrix</h3>
+        <p class="small">Win rate when both played; the small number is matches together. Pairs under ${t.minShared} shared matches are greyed out. Tap a cell for the details.</p>
+        ${matrix}${pairDetail}
+      </div>
+      <div class="grid two">
+        <div class="panel"><h3>🤜🤛 Best partnerships</h3>${best || `<div class="muted small">No pair has ${t.minShared}+ matches together yet.</div>`}</div>
+        <div class="panel"><h3>💔 Struggling partnerships</h3>${worst || '<div class="muted small">Not enough pairs to name the worst yet.</div>'}</div>
+      </div>
+      <div class="grid two">
+        <div class="panel"><h3>⚡ Attacking partnerships</h3><p class="small">Combined goals + assists per match together. EA does not say who assisted whom.</p>${attack || '<div class="muted small">—</div>'}</div>
+        <div class="panel"><h3>⚖️ With and without</h3><p class="small">Club results in matches each player played against matches the same clubs played without them (${t.minShared}+ with, ${t.minWithout}+ without).</p>${ww || '<div class="muted small">Nobody has enough matches both ways yet.</div>'}</div>
+      </div>
+      <div class="grid two">
+        <div class="panel"><h3>🌈 Most successful lineups</h3><p class="small">Exact groups of ${t.minLineupSize}+ squad players, ${t.minLineup}+ matches.</p>${lineups || '<div class="muted small">No lineup has repeated enough yet.</div>'}</div>
+        <div class="panel"><h3>🧭 Positional pairings</h3><p class="small">Pairs in specific position groups, ${t.minCombo}+ matches.</p>${combos || '<div class="muted small">No positional pairing has repeated enough yet.</div>'}</div>
+      </div>
+      <p class="small muted">${esc(ch.note)}</p>`;
+  }
+
+  function archetypesView() {
+    const sa = M.squadArchetypes(prepared, state, new Date());
+    const rows = sa.popularity.map(u => `<tr>
+      <td>${archetypeLabel(u)}</td><td>${u.appearances} <span class="muted small">(${num(u.share, 0)}%)</span></td>
+      <td>${u.players.map(x => `<button class="name-link small" data-player="${esc(x.id)}">${esc(x.name)}</button> <span class="muted small">${x.appearances}</span>`).join(", ")}</td>
+      <td>${u.scoreByGroup.map(g => `${esc(g.group)} ${num(g.average, 0)} <span class="muted small">(${g.matches})</span>`).join("<br>") || "—"}</td></tr>`).join("");
+    const gaps = sa.gaps.map(g => `<div class="note"><b>${esc(S.GROUP_LABELS[g.group])}s</b> <span class="muted small">· ${g.appearances} appearances</span><br>
+      Used: ${g.used.map(u => `${archetypeLabel(u)} <span class="muted small">${u.appearances}</span>`).join(", ") || "—"}<br>
+      ${g.untried.length ? `Never tried: ${g.untried.map(u => `${archetypeLabel(u)} <span class="muted small">(${esc(u.focus)})</span>`).join(", ")}` : "Every archetype for this role has been tried."}
+      ${g.reliance ? `<br>⚠️ ${num(g.reliance.share, 0)}% of ${esc(S.GROUP_LABELS[g.group].toLowerCase())} appearances use ${archetypeLabel(g.reliance)}: one injury from a crisis.` : ""}</div>`).join("");
+    return `
+      <p>Observed archetype usage across the squad. Each player's own breakdown and build recommendations are on their card under 🧭 Archetype & Build Advisor.</p>
+      <div class="panel"><h3>📊 Popularity</h3><div class="table-wrap"><table class="weights arch"><tr><th>Archetype</th><th>Apps</th><th>Who</th><th>Panda Score by role</th></tr>${rows}</table></div>
+        ${rows ? "" : '<div class="muted small">No archetypes recorded in this filter.</div>'}</div>
+      <div class="panel"><h3>🕳️ Playing-style gaps</h3><p class="small">For each role the squad plays a lot (15%+ of appearances): which archetypes are used, which nobody has tried, and any over-reliance. "Never tried" is observed from match data; whether a player owns or could build one is not in EA's data.</p>${gaps || '<div class="muted small">Not enough appearances to judge.</div>'}</div>
+      <p class="small muted">${esc(sa.note)}</p>`;
   }
 
   // --------------------------------------------------------------- awards
@@ -700,7 +1049,41 @@
     return [club, period, group].join(" · ");
   }
 
+  function recordsView() {
+    const r = M.records(prepared, state, new Date());
+    const card = x => `<div class="record-card">
+      <div class="muted small">${esc(x.label)}</div>
+      <div class="record-value">${x.value === null ? "—" : esc(x.display)}</div>
+      ${x.value === null ? '<div class="muted small">No holder yet</div>' : `
+        <div><button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button> <span class="chip grp ${esc(x.group || "")}">${esc(x.group || "?")}</span></div>
+        <div class="muted small">${esc(dateLabel(x.when))} · ${esc(x.club)} ${esc(x.score || "")} vs ${esc(x.opponent || "?")}${x.detail ? " · " + esc(x.detail) : ""}</div>`}
+    </div>`;
+    const run = x => x ? `${x.length} matches <span class="muted small">${esc(dateLabel(x.from))} – ${esc(dateLabel(x.to))}</span>${x.current ? ' <span class="chip good">Live</span>' : ""}` : '<span class="muted">—</span>';
+    const streak = x => `<div class="record-card">
+      <div class="muted small">${esc(x.label)}</div>
+      <div>${x.player ? `<button class="name-link" data-player="${esc(x.player.id)}">${esc(x.player.name)}</button> · ${run(x.player)}` : '<span class="muted">No player streak yet</span>'}</div>
+      ${x.club !== null ? `<div class="small">🏟️ Club: ${x.club ? esc(x.club.club) + " · " + run(x.club) : '<span class="muted">—</span>'}</div>` : ""}
+    </div>`;
+    return `
+      <p>Squad-wide records: the first player to reach the best value keeps it until someone beats it. New records and personal bests are flagged in the Panda Den matchday report; each player's own bests are in the Panda Lab.</p>
+      <h3>🏅 Single-match records</h3>
+      <div class="record-grid">${r.singleMatch.map(card).join("")}</div>
+      <h3>🔥 Streaks</h3>
+      <div class="record-grid">${r.streaks.map(streak).join("")}</div>
+      <p class="small muted">Streaks are consecutive appearances, oldest first, across every club in the filter; club streaks are consecutive club matches. Pass accuracy needs ${r.minPassAttempts}+ attempts. Event-based records (forward passes, interceptions, aerials, cards) only use matches with a complete event log.</p>`;
+  }
+
+  function scopeButtons(active) {
+    const button = (key, label, disabled) => `<button data-scope="${key}" class="${active === key ? "active" : ""}" ${disabled ? "disabled" : ""}>${label}</button>`;
+    return `<div class="buttons">${button("week", "🎋 Weekly Bamboo", !model.overview.bamboo.week)}${button("period", "📅 Selected period")}${button("records", "🏅 Records")}</div>`;
+  }
+
   function renderAwards() {
+    if (state.awardsScope === "records") {
+      $("awards").innerHTML = `<h2>🌟 Awards</h2>${scopeButtons("records")}${recordsView()}`;
+      bindScopes();
+      return;
+    }
     const week = model.overview.bamboo;
     const useWeek = state.awardsScope === "week" && !!week.week;
     const set = useWeek ? week.awards : model.awards;
@@ -716,10 +1099,7 @@
     const improvedNote = set.comparesPrevious ? "" : " Most Improved and Biggest Decline need a week, month or last-28-days period to compare with.";
     $("awards").innerHTML = `
       <h2>🌟 Awards</h2>
-      <div class="buttons">
-        <button data-scope="week" class="${useWeek ? "active" : ""}" ${week.week ? "" : "disabled"}>🎋 Weekly Bamboo</button>
-        <button data-scope="period" class="${useWeek ? "" : "active"}">📅 Selected period</button>
-      </div>
+      ${scopeButtons(useWeek ? "week" : "period")}
       ${noWeek}
       <p>${esc(scopeLabel)} · ${set.eligible} eligible players. Awards compare players with others in the same positions where it matters.${improvedNote}</p>
       <h3>🏛️ Hall of Pandas</h3>
@@ -727,8 +1107,14 @@
       <h3>💀 Wall of Shame</h3>
       <div class="award-grid">${set.shame.map(awardCard).join("")}</div>
       <h3>🎭 Panda Personalities</h3>
-      <p class="small">Just for fun, but measured: each one compares a player's rate with what a typical player produces in the same positions (1.0× = typical), needs ${persona.minMatches}+ matches and a clear margin. Players keep up to three badges on their profile.</p>
-      <div class="award-grid">${persona.awards.map(awardCard).join("")}</div>`;
+      <p class="small">Just for fun, never part of the Panda Score. Most compare a player's rate with what a typical player produces in the same positions (1.0× = typical) and need ${persona.minMatches}+ matches and a clear margin. Rare moments (red cards, penalties conceded, weak-foot, first-time and off-the-post goals, through-ball assists) go to whoever did it most. Nobody wins on zero. Players keep up to three badges on their profile.</p>
+      <div class="award-grid">${persona.awards.map(awardCard).join("")}</div>
+      <div class="panel bamboo-strip"><span>🤝 <b>Partnership awards</b> <span class="muted small">Dynamic Duo, Dream Team, Divorce Pending, Better Together and The Carry live next to the chemistry matrix.</span></span>
+        <button class="link" data-goto="squad" data-goto-tab="chemistry">Open Chemistry →</button></div>`;
+    bindScopes();
+  }
+
+  function bindScopes() {
     document.querySelectorAll("[data-scope]").forEach(b => {
       b.onclick = () => { state.awardsScope = b.dataset.scope; render(); };
     });
@@ -758,15 +1144,55 @@
       b.onclick = () => {
         state.view = b.dataset.goto;
         if (b.dataset.gotoScope) state.awardsScope = b.dataset.gotoScope;
+        if (b.dataset.gotoTab) state.squadTab = b.dataset.gotoTab;
         render();
         window.scrollTo({ top: 0 });
       };
     });
+    document.querySelectorAll("[data-subtab]").forEach(b => {
+      b.onclick = () => {
+        const [key, value] = b.dataset.subtab.split(":");
+        if (["rankTab", "squadTab"].includes(key)) state[key] = value;
+        render();
+      };
+    });
+    document.querySelectorAll("[data-session]").forEach(b => {
+      b.onclick = () => { if (b.dataset.session) { state.session = b.dataset.session; render(); } };
+    });
+    if ($("sessionPick")) $("sessionPick").onchange = ev => { state.session = ev.target.value; render(); };
+    document.querySelectorAll("[data-pair]").forEach(b => {
+      b.onclick = () => { state.pair = state.pair === b.dataset.pair ? null : b.dataset.pair; render(); };
+    });
+    document.querySelectorAll("[data-rival]").forEach(b => {
+      b.onclick = () => { state.rivalWindow = b.dataset.rival; render(); };
+    });
+    if ($("copyShare")) $("copyShare").onclick = copyShare;
     $("updated").textContent = loadedAt ? "Data loaded " + dateLabel(loadedAt, true) : "";
     if (state.scrollTo && $(state.scrollTo)) {
       $(state.scrollTo).scrollIntoView({ behavior: "smooth", block: "start" });
     }
     state.scrollTo = null;
+  }
+
+  // The Apps Script sandbox can block the async clipboard API, so fall back to
+  // selecting the visible text and execCommand, then to asking for a long-press.
+  function copyShare() {
+    const box = $("shareText");
+    const status = $("copyStatus");
+    const done = ok => { status.textContent = ok ? "Copied. Paste it in the group chat." : "Select the message below and copy it."; };
+    const fallback = () => {
+      box.closest("details").open = true;
+      box.focus();
+      box.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      done(ok);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(box.value).then(() => done(true), fallback);
+    } else {
+      fallback();
+    }
   }
 
   function load() {

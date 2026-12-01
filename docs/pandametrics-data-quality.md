@@ -90,3 +90,16 @@ Google Sheets stores numbers as IEEE-754 doubles. Integers above 2^53−1 (16 di
 - **`--apply`** writes a local JSON file only, and only when the quality checks pass.
 - This was not executed against the live Sheet.
 
+
+## 6. V5 matchday, chemistry and playing-style limits
+
+What EA's data cannot support, and how V5 handles it:
+
+- **Who assisted whom.** EA records assists per player, not the scorer they set up. Chemistry uses shared match ids and team results only; "attacking partnerships" add each player's own goals and assists in shared matches and never claim one set up the other.
+- **Responsibility for results.** Partnership, lineup and with/without numbers are shared outcomes. Every chemistry view carries the correlation note, and pairs under 5 shared matches (3 apart for uplift, 3 for lineups) are greyed out or excluded.
+- **Lost aerials, clearances, distance and skill-move attempts** are not in the payload. Aerials show attacking vs defensive share of duels won, never a success rate; Most Passionate uses skill moves that beat a player.
+- **Experimental events 104, 151, 157 and 179** (bad pass, offside, defensive-third loss, player offside) are community-mapped and appear only in labelled personality awards. Event 104 under-counts (EA logs it inconsistently). An appearance without a complete event log is missing, not zero: rates use appearances with valid coverage only. None of them feed the Panda Score.
+- **Archetype ownership.** EA reports the archetype id used in each match, not which archetypes or PlayStyles a player has unlocked. Names are community-inferred and labelled; "untried" means not observed, not unavailable. The advisor keeps observed (Proven/Tried) separate from predicted.
+- **Exact positions.** EA gives a position group (GK/DEF/MID/ATT), so lineups and positional pairings use groups only.
+- **Sessions.** A matchday session is consecutive matches with gaps under 2 hours for the selected club; the report ignores the period and position filters so a night is never split.
+- **Clipboard.** Apps Script serves the page in a sandboxed iframe, so the copy button falls back to selecting the text when the browser blocks clipboard access.

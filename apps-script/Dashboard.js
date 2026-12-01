@@ -127,8 +127,11 @@ function pandaNormalizeMatches_(rows) {
 }
 
 function pandaMetricFields_() {
+  // Event-log counterparts for playing-style shares: a share only divides
+  // counters from the same source.
   const fields = new Set(["secondsPlayed", "rating", "passAttempts", "passesMade", "passesCompleted", "passesFailed",
-    "passesFailedDirectionUnknown"]);
+    "passesFailedDirectionUnknown", "eventGoals", "eventAssists", "tacklesWon",
+    "outOfPositionSeverity1", "outOfPositionSeverity2", "outOfPositionSeverity3"]);
   PandaStats.METRICS.forEach(m => PandaStats.requiredFields(m).forEach(f => fields.add(f)));
   ["Forward", "Backward", "Sideways"].forEach(d => {
     fields.add("passesCompleted" + d);

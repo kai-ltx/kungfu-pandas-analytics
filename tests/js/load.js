@@ -29,9 +29,16 @@ function loadInsights() {
   return { S: context.PandaStats, I: context.PandaInsights, context };
 }
 
+function loadMatchday() {
+  const loaded = loadInsights();
+  const code = fs.readFileSync(path.join(__dirname, "..", "..", "client", "Matchday.js"), "utf8");
+  vm.runInContext(code, loaded.context, { filename: "Matchday.js" });
+  return Object.assign(loaded, { M: loaded.context.PandaMatchday });
+}
+
 function loadFixture() {
   const file = path.join(__dirname, "..", "fixtures", "appearances.json");
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-module.exports = { APPS_SCRIPT, loadAppsScript, loadStats, loadInsights, loadFixture };
+module.exports = { APPS_SCRIPT, loadAppsScript, loadStats, loadInsights, loadMatchday, loadFixture };

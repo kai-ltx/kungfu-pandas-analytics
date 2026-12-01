@@ -233,6 +233,13 @@ var PandaStats = (function () {
       { fields: ["shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"] }, "event", "high", true,
       "Shots from outside the box, on and off target.",
       { overlap: "A breakdown of shots, not an extra shot total." }),
+    m("longRangeShare", "Long-range shot share", "attacking", "ratio",
+      { numerator: ["shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"],
+        denominator: ["shotsOnTargetInsideBox", "shotsOffTargetInsideBox",
+                      "shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"] },
+      "event", "high", null,
+      "Share of shots taken from outside the box. Shooting style, not quality.",
+      { minAttempts: 8, overlap: "The inside-the-box share is 100% minus this; never show both as separate stats." }),
 
     // Creativity
     m("assists", "Assists", "creativity", "count", { fields: ["assists"] },
@@ -375,7 +382,8 @@ var PandaStats = (function () {
       "Times EA named this player man of the match. Shown as a fun fact, not as an overall ranking.",
       { display: "total" }),
 
-    // Experimental community ids. Mappings are partial; never used in scores or awards.
+    // Experimental community ids (partial mappings in the community research).
+    // Never used in the Panda Score; only in labelled fun personalities.
     m("expPlayerOffside", "Caught offside", "experimental", "count",
       { fields: ["expPlayerOffside"] }, "event", "experimental", false,
       "Times this player was caught offside. Experimental mapping of event 104; the count is often short.",
@@ -492,9 +500,9 @@ var PandaStats = (function () {
 
   function rowHasData(row, metric) {
     if (!isAppearance(row) || !rowEligible(row, metric)) return false;
-    // Experimental counts are already extracted. An incomplete log still has a
-    // number; a blank field means the log was never stored.
-    if (metric.source === "event" && metric.confidence !== "experimental" && !eventsUsable(row)) return false;
+    // Experimental counts included: a cut-short log under-counts, so rates use
+    // complete logs only, and a missing log is missing, not zero.
+    if (metric.source === "event" && !eventsUsable(row)) return false;
     return requiredFields(metric).every(field => toNumber(row[field]) !== null);
   }
 
@@ -1289,9 +1297,11 @@ var PandaInsights = (function () {
     });
 
     const official = rows.filter(r => r.matchType === "leagueMatch" || r.matchType === "playoffMatch");
+    const matches = (data.matches || []).filter(m => m.matchType !== "friendlyMatch");
     return {
       clubs: data.clubs || {},
-      matches: (data.matches || []).filter(m => m.matchType !== "friendlyMatch"),
+      matches,
+      matchIndex: new Map(matches.map(m => [m.clubId + "|" + m.matchId, m])),
       rows: official,
       duplicatesDropped: deduped.dropped,
       benchmarks: S.buildBenchmarks(official),
@@ -1555,10 +1565,10 @@ var PandaInsights = (function () {
       { key: "pandaOfWeek", title: topTitle || (previousTable ? "🐼 Panda of the Week" : "🐼 Panda of All Time"), description: "Highest position-adjusted Panda Score.",
         valueOf: p => p.score, format: v => fmt(v, 0), detail: p => [matchesLine(p)] },
       { key: "goldenBoot", title: "👟 Golden Boot", description: "Most goals.",
-        valueOf: totalOf("goals"), format: v => String(v),
+        valueOf: totalOf("goals"), format: v => String(v), positiveOnly: true,
         detail: p => [S.aggregate(p.rows, "goals").total + " goals in " + p.appearances + " matches"] },
       { key: "assistKing", title: "🎁 Assist King", description: "Most assists.",
-        valueOf: totalOf("assists"), format: v => String(v),
+        valueOf: totalOf("assists"), format: v => String(v), positiveOnly: true,
         detail: p => [S.aggregate(p.rows, "assists").total + " assists in " + p.appearances + " matches"] },
       { key: "forwardThinker", title: "🚀 Forward Thinker", description: "Most completed forward passes per 90 as a midfielder or defender.",
         valueOf: rateOf("forwardPassesCompleted", ["MID", "DEF"]), format: v => fmt(v, 1) + " /90",
@@ -1625,54 +1635,118 @@ var PandaInsights = (function () {
 
   // ---------------------------------------------------- personalities
 
-  // Fun, but measured: every component is the player's rate divided by what a
-  // typical player produces in the same mix of position groups (1.0 =
-  // typical). Rare events are floored so one card cannot dominate, and every
-  // personality needs a minimum sample and a clear margin over typical.
+  // Fun, but measured. Rate personalities compare the player's rate with what
+  // a typical player produces in the same mix of position groups (1.0 =
+  // typical); rare events are floored so one card cannot dominate, and the
+  // winner needs a clear margin. Count personalities ("total") are for rare,
+  // funny events where any occurrence is the story: most occurrences wins.
+  // Nobody wins on zero, and none of this feeds the Panda Score.
   const PERSONALITY_MIN_INDEX = 1.25;
   const BADGE_MIN_INDEX = 1.5;
   const INDEX_CAP = 5;
 
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+  const perLine = c => unitValue(c.value, c.unit) + " vs " + unitValue(c.expected, c.unit) + " typical";
+
   const PERSONALITIES = [
     { key: "livesOffside", title: "🚩 Lives Offside",
       description: "Treats the last defender as a rough suggestion. Most times caught offside.",
-      components: [{ key: "expPlayerOffside" }], minTotal: 2 },
+      components: [{ key: "expPlayerOffside" }], minTotal: 2,
+      quip: (n, c) => n + " was flagged offside " + plural(c.expPlayerOffside.total, "time") + " in " + c.expPlayerOffside.matches + " matches. The linesman's arm needs physio." },
     { key: "otherTeam", title: "🤝 Plays for the Other Team",
       description: "So generous in their own third that the opposition should send a thank-you card.",
-      components: [{ key: "defensiveThirdLosses", weight: 2 }, { key: "expBadPass" }], minTotal: 3 },
+      components: [{ key: "defensiveThirdLosses", weight: 2 }, { key: "expBadPass" }], minTotal: 3,
+      quip: (n, c) => n + [c.defensiveThirdLosses && " gave it away " + plural(c.defensiveThirdLosses.total, "time") + " in their own third (" + perLine(c.defensiveThirdLosses) + ")",
+        c.expBadPass && c.expBadPass.total && " played " + plural(c.expBadPass.total, "hospital pass", "hospital passes")].filter(Boolean).join(" and") + ". The opposition send their regards." },
     { key: "passionate", title: "🔥 Most Passionate",
-      description: "All heart, no brakes: sliding in, showing off and collecting cards.",
-      components: [{ key: "slidingTackles" }, { key: "skillMoveBeats" }, { key: "yellowCards", floor: 0.3 }], minTotal: 3 },
+      description: "All heart, no brakes: skill moves, sliding tackles and cards.",
+      components: [{ key: "slidingTackles" }, { key: "skillMoveBeats" }, { key: "yellowCards", floor: 0.3 }, { key: "redCards", floor: 0.3 }],
+      minTotal: 3,
+      quip: (n, c) => n + ": " + [c.slidingTackles && plural(c.slidingTackles.total, "sliding tackle"), c.skillMoveBeats && plural(c.skillMoveBeats.total, "skill-move beat"),
+        plural((c.yellowCards ? c.yellowCards.total : 0) + (c.redCards ? c.redCards.total : 0), "card")].filter(Boolean).join(", ") + ". Heart on sleeve, studs up." },
     { key: "skillMerchant", title: "🎮 Skill Merchant",
       description: "Has watched every skills compilation on YouTube. Twice.",
       components: [{ key: "skillMoveBeats", weight: 2 }, { key: "playersBeaten" }], minTotal: 3,
-      note: "EA records successful skill-move beats only, not attempts." },
+      note: "EA records successful skill-move beats only, not attempts.",
+      quip: (n, c) => n + " beat " + plural(c.skillMoveBeats ? c.skillMoveBeats.total : 0, "player") + " with a skill move" + (c.playersBeaten ? " (" + c.playersBeaten.total + " beaten in all)" : "") + ". Somewhere a compilation is being edited." },
     { key: "crabFC", title: "🦀 Crab FC",
       description: "Sideways, backwards, anything but forwards.",
-      components: [{ key: "backwardPassShare" }] },
+      components: [{ key: "backwardPassShare" }],
+      quip: (n, c) => fmt(c.backwardPassShare.value, 0) + "% of " + n + "'s passes went backwards (typical " + fmt(c.backwardPassShare.expected, 0) + "%). Forward is also a direction." },
     { key: "shootDonkey", title: "🫣 Shoot, You Donkey!",
       description: "EA was screaming 'shoot!' and they passed anyway.",
-      components: [{ key: "expShouldHaveShot" }], minTotal: 2 },
+      components: [{ key: "expShouldHaveShot" }], minTotal: 2,
+      quip: (n, c) => "EA told " + n + " to shoot " + plural(c.expShouldHaveShot.total, "time") + ". " + n + " had other ideas." },
     { key: "butterfingers", title: "🧈 Butterfingers",
       description: "The ball is slippery and so are they.",
-      components: [{ key: "possessionLost" }] },
+      components: [{ key: "possessionLost" }],
+      quip: (n, c) => n + " lost the ball " + perLine(c.possessionLost) + ". Velcro boots are on order." },
     { key: "brexitDefender", title: "🧱 Brexit Defender",
-      description: "Nothing gets in. Heads everything, blocks everything.",
-      components: [{ key: "aerialDuelsWonDefending" }, { key: "crossesBlocked" }], groups: ["DEF", "MID"], minTotal: 3,
-      note: "EA does not record clearances, so this uses defensive aerials won and crosses blocked as a defender or midfielder." },
+      description: "Nothing gets in. Heads everything that moves.",
+      components: [{ key: "aerialDuelsWonDefending" }], groups: ["DEF", "MID"], minTotal: 3,
+      note: "EA does not record clearances or lost aerials, so this counts defensive aerials won as a defender or midfielder.",
+      quip: (n, c) => n + " won " + plural(c.aerialDuelsWonDefending.total, "defensive header") + " in " + c.aerialDuelsWonDefending.matches + " matches (" + perLine(c.aerialDuelsWonDefending) + ")." },
+    { key: "parkTheBus", title: "🚌 Park the Bus",
+      description: "Crosses go in; crosses come back out.",
+      components: [{ key: "crossesBlocked" }], groups: ["DEF", "MID"], minTotal: 3,
+      quip: (n, c) => n + " blocked " + plural(c.crossesBlocked.total, "cross", "crosses") + " (" + perLine(c.crossesBlocked) + "). Wingers have filed a complaint." },
     { key: "walkingYellow", title: "🟨 Walking Yellow Card",
       description: "The referee knows them by first name.",
-      components: [{ key: "foulsConceded" }, { key: "yellowCards", floor: 0.3 }, { key: "redCards", floor: 0.3 },
-                   { key: "dangerousTackles", floor: 0.3 }], minTotal: 3 },
+      components: [{ key: "foulsConceded" }, { key: "yellowCards", floor: 0.3 }, { key: "dangerousTackles", floor: 0.3 }], minTotal: 3,
+      quip: (n, c) => [c.foulsConceded && plural(c.foulsConceded.total, "foul"), c.yellowCards && plural(c.yellowCards.total, "yellow"),
+        c.dangerousTackles && plural(c.dangerousTackles.total, "dangerous tackle")].filter(Boolean).join(", ") + " from " + n + ". The referee has them on speed dial." },
+    { key: "earlyShower", title: "🚿 Early Shower", mode: "total", unit: ["red card", "red cards"],
+      description: "First one in the bath. Most red cards.",
+      components: [{ key: "redCards" }], minTotal: 1,
+      quip: (n, c) => n + " has seen red " + plural(c.redCards.total, "time") + ". The hot water was still running." },
+    { key: "christmasEarly", title: "🎄 Christmas Came Early", mode: "total", unit: ["penalty conceded", "penalties conceded"],
+      description: "Gifts penalties to the opposition. Most penalties conceded.",
+      components: [{ key: "penaltiesConceded" }], minTotal: 1,
+      quip: (n, c) => n + " gave away " + plural(c.penaltiesConceded.total, "penalty", "penalties") + ". Ho ho ho." },
+    { key: "neymar", title: "🎭 The Neymar Experience",
+      description: "Goes down if you look at them. Most fouls won for their positions.",
+      components: [{ key: "foulsWon" }], minTotal: 3,
+      quip: (n, c) => n + " was fouled " + plural(c.foulsWon.total, "time") + " in " + c.foulsWon.matches + " matches (" + perLine(c.foulsWon) + "). The rolling is world class." },
+    { key: "wrongFoot", title: "🦶 Wrong Foot, Right Result", mode: "total", unit: ["weak-foot goal", "weak-foot goals"],
+      description: "Most goals with the weaker foot.",
+      components: [{ key: "goalsWeakFoot" }], minTotal: 2,
+      quip: (n, c) => plural(c.goalsWeakFoot.total, "goal") + " off " + n + "'s weaker foot. Which one is the weak one again?" },
+    { key: "oneTouch", title: "⚡ One Touch Wonder", mode: "total", unit: ["first-time goal", "first-time goals"],
+      description: "Most goals hit first time.",
+      components: [{ key: "goalsFirstTime" }], minTotal: 2,
+      quip: (n, c) => n + " scored " + plural(c.goalsFirstTime.total, "first-time goal") + ". Why take a touch when you don't have to?" },
+    { key: "woodwork", title: "🪵 Woodwork Merchant", mode: "total", unit: ["goal off the post", "goals off the post"],
+      description: "Most goals that went in off the post.",
+      components: [{ key: "goalsOffPost" }], minTotal: 1,
+      quip: (n, c) => plural(c.goalsOffPost.total, "goal") + " from " + n + " went in off the post. Aim is overrated." },
+    { key: "silentAssassin", title: "🗡️ The Silent Assassin",
+      description: "The pass before the assist. Nobody notices, everybody benefits.",
+      components: [{ key: "secondAssists" }], minTotal: 2,
+      quip: (n, c) => n + " played the pass before the assist " + plural(c.secondAssists.total, "time") + " (" + perLine(c.secondAssists) + "). No credit, no complaints." },
+    { key: "threadNeedle", title: "🪡 Thread the Needle", mode: "total", unit: ["through-ball assist", "through-ball assists"],
+      description: "Most assists from through balls.",
+      components: [{ key: "throughBallAssists" }], minTotal: 2,
+      quip: (n, c) => n + " set up " + plural(c.throughBallAssists.total, "goal") + " with a through ball. Surgical." },
+    { key: "longRange", title: "🚀 Long-Range Merchant",
+      description: "Shoots from anywhere. Highest share of shots from outside the box for their positions.",
+      components: [{ key: "longRangeShare" }],
+      quip: (n, c) => fmt(c.longRangeShare.value, 0) + "% of " + n + "'s shots came from outside the box (" + c.longRangeShare.numerator + " of " + c.longRangeShare.denominator + "; typical " + fmt(c.longRangeShare.expected, 0) + "%). The six-yard box is for cowards." },
+    { key: "boxPredator", title: "🦈 Box Predator",
+      description: "Lives where the goals are. Highest share of shots from inside the box for their positions.",
+      components: [{ key: "longRangeShare", direction: "low" }],
+      quip: (n, c) => fmt(100 - c.longRangeShare.value, 0) + "% of " + n + "'s shots came from inside the box (" + (c.longRangeShare.denominator - c.longRangeShare.numerator) + " of " + c.longRangeShare.denominator + "; typical " + fmt(100 - c.longRangeShare.expected, 0) + "%)." },
     { key: "mainCharacter", title: "🧠 Main Character Syndrome",
       description: "Why pass when you can take on four players and lose it to the fifth?",
-      components: [{ key: "dribblesCompleted" }, { key: "possessionLost" }], mode: "both" },
+      components: [{ key: "dribblesCompleted" }, { key: "possessionLost" }], mode: "both",
+      quip: (n, c) => n + " completed " + plural(c.dribblesCompleted.total, "dribble") + " and lost the ball " + plural(c.possessionLost.total, "time") + ". The camera loves them." },
     { key: "stormtrooper", title: "🥅 Stormtrooper",
       description: "Shoots a lot, hits very little.",
-      components: [{ key: "shotAccuracy", direction: "low", minAttempts: 8 }] },
+      components: [{ key: "shotAccuracy", direction: "low", minAttempts: 8 }],
+      quip: (n, c) => n + " hit the target with " + c.shotAccuracy.numerator + " of " + c.shotAccuracy.denominator + " shots (" + fmt(c.shotAccuracy.value, 0) + "%, typical " + fmt(c.shotAccuracy.expected, 0) + "%). The corner flag is in danger." },
     { key: "chaosMerchant", title: "🎢 Chaos Merchant",
       description: "Scores, assists, gives it away, repeat. Never boring.",
-      components: [{ key: "goalInvolvements", floor: 0.3 }, { key: "possessionLost" }], mode: "both" }
+      components: [{ key: "goalInvolvements", floor: 0.3 }, { key: "possessionLost" }], mode: "both",
+      quip: (n, c) => n + ": " + plural(c.goalInvolvements.total, "goal involvement") + " and " + plural(c.possessionLost.total, "giveaway") + ". Bring popcorn." }
   ];
 
   function componentIndex(rows, allRows, comp, minMatches) {
@@ -1697,6 +1771,8 @@ var PandaInsights = (function () {
       expected: r.expected,
       unit: r.unit,
       total: isRatio ? null : agg.total,
+      numerator: agg.numerator,
+      denominator: agg.denominator,
       matches: agg.matchesWithData,
       index: Math.min(raw, INDEX_CAP),
       text: metric.label + ": " + unitValue(r.value, r.unit) + " vs " + unitValue(r.expected, r.unit) + " typical" +
@@ -1704,23 +1780,55 @@ var PandaInsights = (function () {
     };
   }
 
+  function componentTotal(rows, comp, minMatches) {
+    const metric = S.getMetric(comp.key);
+    const agg = S.aggregate(rows, comp.key);
+    if (agg.total === null || agg.matchesWithData < minMatches) return null;
+    return {
+      key: comp.key,
+      label: metric.label,
+      experimental: metric.confidence === "experimental",
+      isRatio: false,
+      value: agg.perMatch,
+      total: agg.total,
+      matches: agg.matchesWithData,
+      index: agg.total,
+      text: metric.label + ": " + agg.total + " in " + agg.matchesWithData + " matches with this stat"
+    };
+  }
+
   function personalityFor(def, player, allRows, minMatches) {
     const rows = def.groups ? player.rows.filter(r => def.groups.includes(S.positionGroup(r))) : player.rows;
     if (!rows.filter(S.isAppearance).length) return null;
-    const comps = def.components.map(c => componentIndex(rows, allRows, c, minMatches));
+    const comps = def.components.map(c => def.mode === "total"
+      ? componentTotal(rows, c, minMatches)
+      : componentIndex(rows, allRows, c, minMatches));
     const present = comps.map((c, i) => c && { c, weight: def.components[i].weight || 1 }).filter(Boolean);
     if (!present.length) return null;
     if (def.mode === "both" && present.length < comps.length) return null;
     const events = sum(present.filter(x => !x.c.isRatio).map(x => x.c.total || 0));
     if (def.minTotal && events < def.minTotal) return null;
-    const index = def.mode === "both"
-      ? Math.min(...present.map(x => x.c.index))
-      : sum(present.map(x => x.c.index * x.weight)) / sum(present.map(x => x.weight));
+    const index = def.mode === "total" ? events
+      : def.mode === "both"
+        ? Math.min(...present.map(x => x.c.index))
+        : sum(present.map(x => x.c.index * x.weight)) / sum(present.map(x => x.weight));
     return {
       index,
+      total: events,
       components: present.map(x => x.c),
       matches: Math.max(...present.map(x => x.c.matches))
     };
+  }
+
+  function quipFor(def, name, components) {
+    if (!def.quip) return "";
+    const byKey = {};
+    components.forEach(c => { byKey[c.key] = c; });
+    try {
+      return def.quip(name, byKey);
+    } catch (e) {
+      return "";
+    }
   }
 
   function personalities(prepared, rows, minMatches) {
@@ -1729,23 +1837,25 @@ var PandaInsights = (function () {
     const earned = {};
     const list = PERSONALITIES.map(def => {
       const experimental = def.components.some(c => S.getMetric(c.key).confidence === "experimental");
+      const byCount = def.mode === "total";
       const results = players
         .map(p => ({ p, r: personalityFor(def, p, allRows, minMatches) }))
         .filter(x => x.r)
-        .sort((a, b) => b.r.index - a.r.index || b.r.matches - a.r.matches);
+        .sort((a, b) => b.r.index - a.r.index || (byCount ? a.r.matches - b.r.matches : b.r.matches - a.r.matches));
       results.forEach(x => {
-        (earned[x.p.id] = earned[x.p.id] || []).push({ key: def.key, title: def.title, index: x.r.index });
+        (earned[x.p.id] = earned[x.p.id] || []).push({ key: def.key, title: def.title, index: x.r.index, byCount });
       });
       const top = results[0];
-      const base = card(Object.assign({ kind: "personality", experimental }, def));
-      if (!top || top.r.index < PERSONALITY_MIN_INDEX) {
+      const base = card(Object.assign({ kind: "personality", experimental }, def), { quip: "", byCount });
+      if (!top || (!byCount && top.r.index < PERSONALITY_MIN_INDEX)) {
         return Object.assign(base, { candidates: results.length });
       }
       return Object.assign(base, {
         candidates: results.length,
         winner: { id: top.p.id, name: top.p.name },
         index: top.r.index,
-        value: fmt(top.r.index, 1) + "× typical",
+        value: byCount ? plural(top.r.total, def.unit[0], def.unit[1]) : fmt(top.r.index, 1) + "× typical",
+        quip: quipFor(def, top.p.name, top.r.components),
         stats: top.r.components.map(c => ({ text: c.text, experimental: c.experimental })),
         sample: top.r.matches + " matches"
       });
@@ -1757,8 +1867,8 @@ var PandaInsights = (function () {
     Object.entries(earned).forEach(([id, items]) => {
       badges[id] = items
         .map(b => Object.assign({}, b, { winner: !!won[id + "|" + b.key] }))
-        .filter(b => b.winner || b.index >= BADGE_MIN_INDEX)
-        .sort((a, b) => (b.winner - a.winner) || b.index - a.index)
+        .filter(b => b.winner || (!b.byCount && b.index >= BADGE_MIN_INDEX))
+        .sort((a, b) => (b.winner - a.winner) || (a.byCount - b.byCount) || b.index - a.index)
         .slice(0, 3);
     });
     return { awards: list, badges, minMatches };
@@ -2230,18 +2340,41 @@ var PandaInsights = (function () {
     return out;
   }
 
+  // Recorded output per archetype. Counts are per match; ratios are pooled.
+  const ARCHETYPE_STATS = [
+    { key: "goals", label: "Goals /match" },
+    { key: "assists", label: "Assists /match" },
+    { key: "passAccuracy", label: "Pass accuracy" },
+    { key: "interceptions", label: "Interceptions /match" },
+    { key: "tacklesWon", label: "Tackles won /match" },
+    { key: "possessionLost", label: "Possession lost /match" }
+  ];
+
+  function archetypeStats(rows) {
+    return ARCHETYPE_STATS.map(def => {
+      const metric = S.getMetric(def.key);
+      const agg = S.aggregate(rows, def.key);
+      const value = metric.type === "ratio" ? agg.rate : agg.perMatch;
+      return { key: def.key, label: def.label, value, unit: metric.type === "ratio" ? "%" : "", matches: agg.matchesWithData };
+    });
+  }
+
   function archetypeUsage(timeline, apps) {
     const usage = {};
     apps.forEach(r => {
       if (!r.archetypeId) return;
       const id = String(r.archetypeId);
-      const u = usage[id] || (usage[id] = { id, name: S.archetypeName(id), appearances: 0, scored: [], groups: {} });
+      const u = usage[id] || (usage[id] = { id, name: S.archetypeName(id), appearances: 0, scored: [], groups: {}, rows: [], byGroup: {} });
       u.appearances++;
+      u.rows.push(r);
       const g = S.positionGroup(r);
       if (g) u.groups[g] = (u.groups[g] || 0) + 1;
     });
     timeline.forEach(x => {
-      if (x.row.archetypeId && usage[String(x.row.archetypeId)]) usage[String(x.row.archetypeId)].scored.push(x.s.score);
+      const u = x.row.archetypeId && usage[String(x.row.archetypeId)];
+      if (!u) return;
+      u.scored.push(x.s.score);
+      (u.byGroup[x.s.group] = u.byGroup[x.s.group] || []).push(x.s.score);
     });
     return Object.values(usage).map(u => ({
       id: u.id,
@@ -2250,8 +2383,21 @@ var PandaInsights = (function () {
       scoredMatches: u.scored.length,
       averageScore: mean(u.scored),
       groups: u.groups,
+      // Panda Score per position group: only compare archetypes within a group.
+      scoreByGroup: Object.entries(u.byGroup).map(([g, scores]) => ({ group: g, average: mean(scores), matches: scores.length }))
+        .sort((a, b) => b.matches - a.matches),
+      stats: archetypeStats(u.rows),
       proven: u.scored.length >= ADVISOR.proven
     })).sort((a, b) => b.appearances - a.appearances);
+  }
+
+  // Best performer among archetypes with enough scored matches in the same group.
+  function bestArchetype(usage, group) {
+    return usage
+      .map(u => ({ u, g: u.scoreByGroup.find(x => x.group === group) }))
+      .filter(x => x.g && x.g.matches >= ADVISOR.proven)
+      .sort((a, b) => b.g.average - a.g.average)
+      .map(x => ({ id: x.u.id, name: x.u.name, group, average: x.g.average, matches: x.g.matches }))[0] || null;
   }
 
   function archetypeChange(timeline) {
@@ -2295,7 +2441,14 @@ var PandaInsights = (function () {
     const groupCounts = {};
     timeline.forEach(x => { groupCounts[x.s.group] = (groupCounts[x.s.group] || 0) + 1; });
     const groups = Object.entries(groupCounts).sort((a, b) => b[1] - a[1]);
-    const base = { usage, change: archetypeChange(timeline), note: ARCHETYPE_NOTE, requirement: ADVISOR.minScored };
+    const base = {
+      usage,
+      mostUsed: usage[0] || null,
+      bestPerforming: groups.length ? bestArchetype(usage, groups[0][0]) : null,
+      change: archetypeChange(timeline),
+      note: ARCHETYPE_NOTE,
+      requirement: ADVISOR.minScored
+    };
 
     if (!groups.length || groups[0][1] < ADVISOR.minScored) {
       return Object.assign(base, {
@@ -2624,8 +2777,14 @@ var PandaInsights = (function () {
     ARCHETYPE_PROFILES,
     STYLE_DIMENSIONS,
     ADVISOR,
+    ARCHETYPE_NOTE,
+    WEEKLY_MIN_MATCHES,
     periodRange,
     filtersFor,
+    filteredMatches,
+    clubSummaries,
+    card,
+    unitValue,
     prepare,
     coverage,
     roleAdjusted,
@@ -2649,12 +2808,1057 @@ var PandaInsights = (function () {
   };
 })();
 
-// ---- client/App.js ----
+// ---- client/Matchday.js ----
 // ==========================================
-// PANDAMETRICS V4.1 - DASHBOARD UI
+// PANDAMETRICS V5 - MATCHDAY, CHEMISTRY, RECORDS & RIVALRIES
 // ==========================================
 //
-// Rendering only: all numbers come from PandaInsights / PandaStats.
+// Pure view-model builders on top of PandaStats and PandaInsights.
+// Browser-only, like Insights.js: inlined by tools/build_client.js and never
+// pushed as a server file. Nothing here feeds the Panda Score.
+
+var PandaMatchday = (function () {
+  "use strict";
+
+  const S = PandaStats;
+  const I = PandaInsights;
+
+  // A gap of two hours or more between matches starts a new session.
+  const SESSION_GAP_SECONDS = 2 * 3600;
+  const STANDOUT_HIGH = 60;
+  const STANDOUT_LOW = 40;
+  const SURPRISE_MIN_HISTORY = 5;
+  const SURPRISE_MIN_CHANGE = 8;
+  const PERSONAL_BEST_MIN_HISTORY = 5;
+  const RECORD_MIN_PASS_ATTEMPTS = 20;
+  const MIN_STREAK = 2;
+  const CHEMISTRY = { minShared: 5, minWithout: 3, minLineup: 3, minLineupSize: 3, minCombo: 4, minCarryLosses: 3, carryFloor: 55 };
+  const RIVALRY_MIN_MATCHES = 3;
+  const STYLE_MIN = { share: 20, goals: 3, perTackle: 10, graded: 10, severity: 5 };
+
+  const CORRELATION_NOTE = "Results together are shared outcomes, not proof of who caused them. Club, opposition and team-mates all play a part, and small samples swing a lot.";
+
+  // ------------------------------------------------------------- helpers
+
+  const sum = values => values.reduce((a, b) => a + b, 0);
+  const mean = values => values.length ? sum(values) / values.length : null;
+  const fmt = (n, d) => n === null || n === undefined || !Number.isFinite(n) ? "—" : n.toFixed(d);
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+  const keyOf = r => r.clubId + "|" + r.matchId;
+  const num = v => S.toNumber(v);
+
+  function timeOf(x) {
+    const d = S.parseTimestamp(x);
+    return d ? d.getTime() : null;
+  }
+
+  function matchOf(prepared, row) {
+    return prepared.matchIndex ? prepared.matchIndex.get(keyOf(row)) || null : null;
+  }
+
+  const nameCache = new WeakMap();
+  function names(prepared) {
+    if (!nameCache.has(prepared)) {
+      const out = {};
+      S.groupByPlayer(prepared.rows).forEach(p => { out[p.id] = p.name; });
+      nameCache.set(prepared, out);
+    }
+    return nameCache.get(prepared);
+  }
+
+  const scoreCache = new WeakMap();
+  function matchScore(prepared, row) {
+    let cache = scoreCache.get(prepared);
+    if (!cache) {
+      cache = new WeakMap();
+      scoreCache.set(prepared, cache);
+    }
+    if (!cache.has(row)) {
+      const s = S.isAppearance(row) ? S.scoreAppearance(row, prepared.benchmarks) : null;
+      cache.set(row, s && s.score !== null ? s : null);
+    }
+    return cache.get(row);
+  }
+
+  function record(matches) {
+    const wins = matches.filter(m => m.result === "win").length;
+    const draws = matches.filter(m => m.result === "draw").length;
+    const losses = matches.filter(m => m.result === "loss").length;
+    const goalsFor = sum(matches.map(m => Number(m.goals) || 0));
+    const goalsAgainst = sum(matches.map(m => Number(m.goalsAgainst) || 0));
+    const played = matches.length;
+    return {
+      played, wins, draws, losses, goalsFor, goalsAgainst,
+      winRate: played ? wins / played * 100 : null,
+      goalsForPerMatch: played ? goalsFor / played : null,
+      goalsAgainstPerMatch: played ? goalsAgainst / played : null
+    };
+  }
+
+  function matchLabel(prepared, m) {
+    return (prepared.clubs[m.clubId] || m.clubId) + " " + m.goals + "–" + m.goalsAgainst + " " + m.opponentName;
+  }
+
+  // Club, match type (and optionally position) only: sessions, records and
+  // chemistry choose their own date range.
+  function baseFilters(state, now, keepGroup) {
+    return Object.assign(I.filtersFor(state, now), { from: null, to: null }, keepGroup ? {} : { groups: null });
+  }
+
+  function hash(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  // Same session, same order; a different session shuffles the fun awards.
+  function rotate(list, seed) {
+    return list.slice().sort((a, b) => hash(seed + a.key) - hash(seed + b.key));
+  }
+
+  // ------------------------------------------------------------ sessions
+
+  function sessions(prepared, filters) {
+    const list = prepared.matches.filter(m => m.timestampUnix &&
+        (!filters.clubIds || filters.clubIds.includes(String(m.clubId))) &&
+        (!filters.matchTypes || filters.matchTypes.includes(m.matchType)))
+      .slice()
+      .sort((a, b) => a.timestampUnix - b.timestampUnix);
+    const out = [];
+    list.forEach(m => {
+      const current = out[out.length - 1];
+      if (!current || m.timestampUnix - current.end >= SESSION_GAP_SECONDS) {
+        out.push({ id: String(m.timestampUnix), start: m.timestampUnix, end: m.timestampUnix, matches: [m] });
+      } else {
+        current.matches.push(m);
+        current.end = m.timestampUnix;
+      }
+    });
+    return out;
+  }
+
+  // ------------------------------------------------------- matchday report
+
+  function performanceLine(row) {
+    const bits = [];
+    if (num(row.goals)) bits.push(plural(num(row.goals), "goal"));
+    if (num(row.assists)) bits.push(plural(num(row.assists), "assist"));
+    if (num(row.passAttempts)) bits.push(num(row.passesMade) + "/" + num(row.passAttempts) + " passes");
+    if (num(row.tacklesMade)) bits.push(plural(num(row.tacklesMade), "tackle") + " won");
+    if (S.eventsUsable(row) && num(row.interceptions)) bits.push(plural(num(row.interceptions), "interception"));
+    return bits.join(" · ");
+  }
+
+  function appearanceView(prepared, row, s) {
+    const m = matchOf(prepared, row);
+    return {
+      id: row.playerId,
+      name: names(prepared)[row.playerId] || row.name,
+      score: s.score,
+      group: s.group,
+      match: m ? matchLabel(prepared, m) : "",
+      result: m ? m.result : null,
+      line: performanceLine(row)
+    };
+  }
+
+  function standouts(prepared, rows) {
+    const scored = rows.filter(S.isAppearance)
+      .map(r => ({ r, s: matchScore(prepared, r) }))
+      .filter(x => x.s);
+    return {
+      best: scored.slice().sort((a, b) => b.s.score - a.s.score)
+        .filter(x => x.s.score >= STANDOUT_HIGH).slice(0, 3).map(x => appearanceView(prepared, x.r, x.s)),
+      worst: scored.slice().sort((a, b) => a.s.score - b.s.score)
+        .filter(x => x.s.score < STANDOUT_LOW).slice(0, 2).map(x => appearanceView(prepared, x.r, x.s))
+    };
+  }
+
+  // Panda Scores are already position-adjusted, so tonight vs usual is fair
+  // even when a player switches position.
+  function biggestSurprise(prepared, rows, history) {
+    const byPlayer = {};
+    rows.forEach(r => {
+      const s = matchScore(prepared, r);
+      if (s) (byPlayer[r.playerId] = byPlayer[r.playerId] || { now: [], before: [] }).now.push(s.score);
+    });
+    history.forEach(r => {
+      const p = byPlayer[r.playerId];
+      const s = p && matchScore(prepared, r);
+      if (s) p.before.push(s.score);
+    });
+    const nm = names(prepared);
+    return Object.entries(byPlayer)
+      .filter(([, p]) => p.before.length >= SURPRISE_MIN_HISTORY)
+      .map(([id, p]) => {
+        const tonight = mean(p.now);
+        const usual = mean(p.before);
+        return { id, name: nm[id], tonight, usual, change: tonight - usual, matches: p.now.length, history: p.before.length };
+      })
+      .filter(x => Math.abs(x.change) >= SURPRISE_MIN_CHANGE)
+      .sort((a, b) => Math.abs(b.change) - Math.abs(a.change))[0] || null;
+  }
+
+  function matchday(prepared, state, now, sessionId) {
+    const filters = baseFilters(state, now, false);
+    const list = sessions(prepared, filters);
+    const browse = list.map(s => ({ id: s.id, start: s.start, matches: s.matches.length })).reverse();
+    const found = sessionId ? list.findIndex(s => s.id === String(sessionId)) : -1;
+    const at = found >= 0 ? found : list.length - 1;
+    if (at < 0) return { session: null, sessions: browse, gapHours: SESSION_GAP_SECONDS / 3600 };
+
+    const s = list[at];
+    const keys = new Set(s.matches.map(m => m.clubId + "|" + m.matchId));
+    const scopeRows = S.filterRows(prepared.rows, filters);
+    const rows = scopeRows.filter(r => keys.has(keyOf(r)));
+    const history = scopeRows.filter(r => !keys.has(keyOf(r)) && (timeOf(r) || Infinity) < s.start * 1000);
+
+    const minMatches = s.matches.length >= 3 ? 2 : 1;
+    const table = I.scoreTable(prepared, rows, minMatches);
+    const aw = I.awards(prepared, rows, table, null, "🐼 Panda of the Night");
+    const find = key => aw.hall.concat(aw.shame).find(a => a.key === key) || null;
+    const persona = I.personalities(prepared, rows, minMatches);
+    const panda = find("pandaOfWeek");
+    let shotgun = find("shotgunTarget");
+    if (shotgun && panda && shotgun.winner && panda.winner && shotgun.winner.id === panda.winner.id) {
+      shotgun = Object.assign({}, shotgun, { winner: null, value: null, stats: [], sample: null });
+    }
+
+    const report = {
+      id: s.id,
+      start: s.start,
+      end: s.end,
+      position: browse.findIndex(b => b.id === s.id),
+      newer: at < list.length - 1 ? list[at + 1].id : null,
+      older: at > 0 ? list[at - 1].id : null,
+      matches: s.matches.slice().reverse().map(m => Object.assign({ label: matchLabel(prepared, m) }, m)),
+      clubs: [...new Set(s.matches.map(m => prepared.clubs[m.clubId] || m.clubId))],
+      record: record(s.matches),
+      minMatches,
+      eligible: aw.eligible,
+      headline: {
+        panda,
+        shotgun,
+        goldenBoot: find("goldenBoot"),
+        assistKing: find("assistKing"),
+        passionate: persona.awards.find(a => a.key === "passionate") || null
+      },
+      fun: rotate(persona.awards.filter(a => a.winner && a.key !== "passionate"), s.id).slice(0, 4),
+      standouts: standouts(prepared, rows),
+      surprise: biggestSurprise(prepared, rows, history),
+      records: brokenRecords(prepared, scopeRows, keys, s.start * 1000)
+    };
+    report.share = chatSummary(report);
+    return { session: report, sessions: browse, gapHours: SESSION_GAP_SECONDS / 3600 };
+  }
+
+  function londonDay(unix) {
+    return new Date(unix * 1000).toLocaleDateString("en-GB", { timeZone: S.TIMEZONE, weekday: "short", day: "numeric", month: "short" });
+  }
+
+  function chatSummary(r) {
+    const rec = r.record;
+    const h = r.headline;
+    const line = (a, label, unit) => a && a.winner ? label + ": " + a.winner.name + " (" + a.value + unit + ")" : null;
+    const lines = [
+      "🐼 PandaMetrics matchday report · " + londonDay(r.start),
+      plural(rec.played, "match", "matches") + " · " + rec.wins + "W " + rec.draws + "D " + rec.losses + "L (" + fmt(rec.winRate, 0) + "% wins) · " +
+        rec.goalsFor + " scored, " + rec.goalsAgainst + " conceded",
+      "",
+      line(h.panda, "🐼 Panda of the Night", " Panda Score"),
+      line(h.shotgun, "🎯 Shotgun Target", " Panda Score"),
+      line(h.goldenBoot, "👟 Golden Boot", h.goldenBoot && h.goldenBoot.value === "1" ? " goal" : " goals"),
+      line(h.assistKing, "🎁 Assist King", h.assistKing && h.assistKing.value === "1" ? " assist" : " assists"),
+      h.passionate && h.passionate.winner ? "🔥 Most Passionate: " + h.passionate.quip : null
+    ];
+    const best = r.standouts.best[0];
+    if (best) lines.push("🌟 Standout: " + best.name + " (" + fmt(best.score, 0) + ") in " + best.match + (best.line ? " · " + best.line : ""));
+    const worst = r.standouts.worst[0];
+    if (worst) lines.push("🫠 One to forget: " + worst.name + " (" + fmt(worst.score, 0) + ") in " + worst.match);
+    if (r.surprise) {
+      lines.push((r.surprise.change > 0 ? "😲 Biggest surprise: " : "🥶 Off night: ") + r.surprise.name + " averaged " + fmt(r.surprise.tonight, 0) +
+        " tonight vs a usual " + fmt(r.surprise.usual, 0));
+    }
+    r.records.slice(0, 3).forEach(x => lines.push("🏅 " + (x.scope === "squad" ? "New squad record" : "Personal best") + ": " + x.label + " · " + x.name + " " + x.display + " (was " + x.previousDisplay + ")"));
+    r.fun.forEach(a => lines.push(a.title + ": " + (a.quip || a.winner.name)));
+    return lines.filter(l => l !== null).join("\n").replace(/\n{3,}/g, "\n\n");
+  }
+
+  // ------------------------------------------------------------- records
+
+  function countOf(key) {
+    const metric = S.getMetric(key);
+    return row => S.rowHasData(row, metric) ? sum(metric.fields.map(f => num(row[f]))) : null;
+  }
+
+  // Single-match records. Counts only count when above zero; pass accuracy
+  // needs 20+ attempts so a 3-from-3 cameo cannot hold the record.
+  const RECORDS = [
+    { key: "goals", label: "Most goals in a match", unit: ["goal", "goals"], value: countOf("goals") },
+    { key: "assists", label: "Most assists in a match", unit: ["assist", "assists"], value: countOf("assists") },
+    { key: "forwardPasses", label: "Most successful forward passes", unit: ["forward pass", "forward passes"], value: countOf("forwardPassesCompleted") },
+    { key: "interceptions", label: "Most interceptions", unit: ["interception", "interceptions"], value: countOf("interceptions") },
+    { key: "tackles", label: "Most successful tackles", unit: ["tackle", "tackles"], value: countOf("tacklesWon") },
+    { key: "aerials", label: "Most aerial duels won", unit: ["aerial", "aerials"],
+      value: row => S.isAppearance(row) && S.eventsUsable(row) && num(row.aerialDuelsWonAttacking) !== null && num(row.aerialDuelsWonDefending) !== null
+        ? num(row.aerialDuelsWonAttacking) + num(row.aerialDuelsWonDefending) : null },
+    { key: "passAccuracy", label: "Best pass accuracy (" + RECORD_MIN_PASS_ATTEMPTS + "+ passes)", percent: true,
+      value: row => S.isAppearance(row) && num(row.passAttempts) >= RECORD_MIN_PASS_ATTEMPTS && num(row.passesMade) !== null
+        ? num(row.passesMade) / num(row.passAttempts) * 100 : null,
+      detail: row => num(row.passesMade) + "/" + num(row.passAttempts) + " passes" },
+    { key: "pandaScore", label: "Highest match Panda Score", score: true,
+      value: (row, prepared) => { const s = matchScore(prepared, row); return s ? s.score : null; },
+      detail: (row, prepared) => { const s = matchScore(prepared, row); return s ? "as " + (s.group === "ATT" ? "an " : "a ") + S.GROUP_LABELS[s.group].toLowerCase() : ""; } },
+    { key: "cards", label: "Most cards in a match", unit: ["card", "cards"],
+      // Yellows come from the event log; without it only a red card is known.
+      value: row => {
+        if (!S.isAppearance(row)) return null;
+        const red = num(row.redCards) || 0;
+        if (S.eventsUsable(row) && num(row.yellowCards) !== null) return num(row.yellowCards) + red;
+        return red > 0 ? red : null;
+      } }
+  ];
+
+  function recordValueText(def, value) {
+    if (def.percent) return fmt(value, 1) + "%";
+    if (def.score) return fmt(value, 0);
+    return plural(value, def.unit[0], def.unit[1]);
+  }
+
+  function recordEntry(prepared, def, row, value) {
+    const m = matchOf(prepared, row);
+    return {
+      key: def.key,
+      label: def.label,
+      value,
+      display: recordValueText(def, value),
+      detail: def.detail ? def.detail(row, prepared) : "",
+      id: row.playerId,
+      name: names(prepared)[row.playerId] || row.name,
+      when: timeOf(row),
+      club: prepared.clubs[row.clubId] || row.clubId,
+      opponent: m ? m.opponentName : null,
+      score: m ? m.goals + "–" + m.goalsAgainst : null,
+      result: m ? m.result : null,
+      group: S.positionGroup(row)
+    };
+  }
+
+  function chronological(rows) {
+    return rows.filter(S.isAppearance)
+      .map(r => ({ r, t: timeOf(r) }))
+      .filter(x => x.t !== null)
+      .sort((a, b) => a.t - b.t);
+  }
+
+  // First to reach the best value keeps the record: a tie does not break it.
+  function bestOf(prepared, ordered, def) {
+    let best = null;
+    ordered.forEach(x => {
+      const v = def.value(x.r, prepared);
+      if (v === null || !(v > 0)) return;
+      if (!best || v > best.v) best = { v, r: x.r };
+    });
+    return best ? recordEntry(prepared, def, best.r, best.v) : { key: def.key, label: def.label, value: null };
+  }
+
+  function brokenRecords(prepared, rows, sessionKeys, startMs) {
+    const ordered = chronological(rows);
+    const out = [];
+    RECORDS.forEach(def => {
+      let before = null;
+      const personalBefore = {};
+      const personalCount = {};
+      let sessionBest = null;
+      const personalSession = {};
+      ordered.forEach(x => {
+        const v = def.value(x.r, prepared);
+        if (v === null) return;
+        const id = x.r.playerId;
+        if (!sessionKeys.has(keyOf(x.r))) {
+          if (x.t >= startMs) return;
+          if (before === null || v > before) before = v;
+          if (personalBefore[id] === undefined || v > personalBefore[id]) personalBefore[id] = v;
+          personalCount[id] = (personalCount[id] || 0) + 1;
+          return;
+        }
+        if (!(v > 0)) return;
+        if (!sessionBest || v > sessionBest.v) sessionBest = { v, r: x.r };
+        if (!personalSession[id] || v > personalSession[id].v) personalSession[id] = { v, r: x.r };
+      });
+      const squadBroken = sessionBest && before !== null && sessionBest.v > before;
+      if (squadBroken) {
+        out.push(Object.assign(recordEntry(prepared, def, sessionBest.r, sessionBest.v),
+          { scope: "squad", previous: before, previousDisplay: recordValueText(def, before) }));
+      }
+      Object.entries(personalSession).forEach(([id, best]) => {
+        // A first-ever goal is a milestone, not a broken personal best.
+        if ((personalCount[id] || 0) < PERSONAL_BEST_MIN_HISTORY || !(personalBefore[id] > 0) || !(best.v > personalBefore[id])) return;
+        if (squadBroken && sessionBest.r === best.r) return;
+        out.push(Object.assign(recordEntry(prepared, def, best.r, best.v),
+          { scope: "personal", previous: personalBefore[id], previousDisplay: recordValueText(def, personalBefore[id]) }));
+      });
+    });
+    // Squad records first, then the personal bests beaten by the widest margin.
+    const margin = x => x.previous > 0 ? x.value / x.previous : Infinity;
+    return out.sort((a, b) => (a.scope === "squad" ? 0 : 1) - (b.scope === "squad" ? 0 : 1) || margin(b) - margin(a));
+  }
+
+  const STREAKS = [
+    { key: "wins", label: "Longest winning streak", short: "Winning streak", test: r => r.result === "win" },
+    { key: "unbeaten", label: "Longest unbeaten streak", short: "Unbeaten run", test: r => r.result === "win" || r.result === "draw" },
+    { key: "scoring", label: "Longest scoring streak", short: "Scoring streak", test: r => (num(r.goals) || 0) > 0, players: true },
+    { key: "assisting", label: "Most consecutive matches with an assist", short: "Assist streak", test: r => (num(r.assists) || 0) > 0, players: true }
+  ];
+
+  // items must be oldest first; each has { t, item }.
+  function longestRun(items, test) {
+    let best = null;
+    let start = null;
+    let length = 0;
+    items.forEach((x, i) => {
+      if (test(x.item)) {
+        if (!length) start = i;
+        length++;
+        if (!best || length > best.length) best = { length, from: items[start].t, to: x.t, endIndex: i };
+      } else {
+        length = 0;
+      }
+    });
+    if (!best || best.length < MIN_STREAK) return null;
+    return { length: best.length, from: best.from, to: best.to, current: best.endIndex === items.length - 1 };
+  }
+
+  function playerStreaks(prepared, rows) {
+    return S.groupByPlayer(rows).map(p => {
+      const items = chronological(p.rows).map(x => ({ t: x.t, item: x.r }));
+      const runs = {};
+      STREAKS.forEach(def => { runs[def.key] = longestRun(items, def.test); });
+      return { id: p.id, name: names(prepared)[p.id] || p.name, runs };
+    });
+  }
+
+  function clubStreaks(prepared, filters) {
+    const out = {};
+    Object.keys(prepared.clubs).forEach(id => {
+      if (filters.clubIds && !filters.clubIds.includes(id)) return;
+      const items = prepared.matches
+        .filter(m => String(m.clubId) === id && m.timestampUnix && (!filters.matchTypes || filters.matchTypes.includes(m.matchType)))
+        .sort((a, b) => a.timestampUnix - b.timestampUnix)
+        .map(m => ({ t: m.timestampUnix * 1000, item: m }));
+      out[id] = {};
+      STREAKS.filter(d => !d.players).forEach(def => { out[id][def.key] = longestRun(items, def.test); });
+    });
+    return out;
+  }
+
+  // All-time within the club, match type and position filters: a record is a
+  // record whatever period is selected.
+  function records(prepared, state, now) {
+    const filters = baseFilters(state, now, true);
+    const rows = S.filterRows(prepared.rows, filters);
+    const ordered = chronological(rows);
+    const streaks = playerStreaks(prepared, rows);
+    const clubs = clubStreaks(prepared, filters);
+    const topStreak = key => streaks
+      .filter(p => p.runs[key])
+      .sort((a, b) => b.runs[key].length - a.runs[key].length || a.runs[key].from - b.runs[key].from)
+      .map(p => Object.assign({ id: p.id, name: p.name }, p.runs[key]))[0] || null;
+    const topClub = key => Object.entries(clubs)
+      .filter(([, runs]) => runs[key])
+      .sort((a, b) => b[1][key].length - a[1][key].length)
+      .map(([id, runs]) => Object.assign({ club: prepared.clubs[id] }, runs[key]))[0] || null;
+    return {
+      singleMatch: RECORDS.map(def => bestOf(prepared, ordered, def)),
+      streaks: STREAKS.map(def => ({ key: def.key, label: def.label, player: topStreak(def.key), club: def.players ? null : topClub(def.key) })),
+      minPassAttempts: RECORD_MIN_PASS_ATTEMPTS
+    };
+  }
+
+  function personalRecords(prepared, state, now, playerId) {
+    const filters = baseFilters(state, now, true);
+    const rows = S.filterRows(prepared.rows, filters).filter(r => String(r.playerId) === String(playerId));
+    const ordered = chronological(rows);
+    const runs = playerStreaks(prepared, rows)[0];
+    return {
+      singleMatch: RECORDS.map(def => bestOf(prepared, ordered, def)),
+      streaks: STREAKS.map(def => ({ key: def.key, label: def.label, short: def.short, run: runs ? runs.runs[def.key] : null }))
+    };
+  }
+
+  // ----------------------------------------------------------- chemistry
+
+  function blank() {
+    return { matches: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0, involvements: 0, keys: [] };
+  }
+
+  function addMatch(stat, m, key) {
+    stat.matches++;
+    if (m.result === "win") stat.wins++;
+    else if (m.result === "draw") stat.draws++;
+    else if (m.result === "loss") stat.losses++;
+    stat.goalsFor += Number(m.goals) || 0;
+    stat.goalsAgainst += Number(m.goalsAgainst) || 0;
+    stat.keys.push(key);
+  }
+
+  function finish(stat) {
+    const n = stat.matches;
+    return Object.assign({}, stat, {
+      winRate: n ? stat.wins / n * 100 : null,
+      goalsForPerMatch: n ? stat.goalsFor / n : null,
+      goalsAgainstPerMatch: n ? stat.goalsAgainst / n : null,
+      goalDiffPerMatch: n ? (stat.goalsFor - stat.goalsAgainst) / n : null,
+      involvementsPerMatch: n ? stat.involvements / n : null
+    });
+  }
+
+  const involvement = r => (num(r.goals) || 0) + (num(r.assists) || 0);
+
+  // Follows the club, period and match-type filters. Position is ignored: a
+  // partnership is every match two players shared, whatever their roles.
+  function chemistry(prepared, state, now) {
+    const filters = Object.assign(I.filtersFor(state, now), { groups: null });
+    const rows = S.filterRows(prepared.rows, filters).filter(S.isAppearance);
+    const nm = names(prepared);
+    const byMatch = new Map();
+    rows.forEach(r => {
+      if (!matchOf(prepared, r)) return;
+      const k = keyOf(r);
+      if (!byMatch.has(k)) byMatch.set(k, []);
+      byMatch.get(k).push(r);
+    });
+
+    const players = {};
+    const pairs = new Map();
+    const combos = new Map();
+    const lineups = new Map();
+    const team = blank();
+    byMatch.forEach((list, k) => {
+      const m = prepared.matchIndex.get(k);
+      addMatch(team, m, k);
+      const byId = {};
+      list.forEach(r => { byId[r.playerId] = r; });
+      const ids = Object.keys(byId).sort();
+      ids.forEach(id => {
+        const p = players[id] || (players[id] = { id, name: nm[id] || id, clubs: new Set(), stat: blank() });
+        p.clubs.add(String(m.clubId));
+        addMatch(p.stat, m, k);
+        p.stat.involvements += involvement(byId[id]);
+      });
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const pk = ids[i] + "|" + ids[j];
+          const st = pairs.get(pk) || blank();
+          addMatch(st, m, k);
+          st.involvements += involvement(byId[ids[i]]) + involvement(byId[ids[j]]);
+          pairs.set(pk, st);
+          const gi = S.positionGroup(byId[ids[i]]);
+          const gj = S.positionGroup(byId[ids[j]]);
+          if (gi && gj) {
+            const ck = ids[i] + ":" + gi + "|" + ids[j] + ":" + gj;
+            const cs = combos.get(ck) || blank();
+            addMatch(cs, m, k);
+            combos.set(ck, cs);
+          }
+        }
+      }
+      if (ids.length >= CHEMISTRY.minLineupSize) {
+        const lk = ids.join("|");
+        const ls = lineups.get(lk) || blank();
+        addMatch(ls, m, k);
+        lineups.set(lk, ls);
+      }
+    });
+
+    const overall = finish(team);
+    const playerList = Object.values(players).map(p => Object.assign({ id: p.id, name: p.name, clubs: [...p.clubs] }, finish(p.stat)));
+    const pairList = [...pairs.entries()].map(([pk, st]) => {
+      const [a, b] = pk.split("|");
+      const shared = new Set(st.keys);
+      const without = id => {
+        const st2 = blank();
+        players[id].stat.keys.filter(k => !shared.has(k)).forEach(k => addMatch(st2, prepared.matchIndex.get(k), k));
+        return finish(st2);
+      };
+      const aWithout = without(a);
+      const bWithout = without(b);
+      const f = finish(st);
+      const upliftReady = aWithout.matches >= CHEMISTRY.minWithout && bWithout.matches >= CHEMISTRY.minWithout;
+      return Object.assign(f, {
+        key: pk,
+        players: [{ id: a, name: players[a].name }, { id: b, name: players[b].name }],
+        qualified: f.matches >= CHEMISTRY.minShared,
+        aWithout, bWithout,
+        uplift: upliftReady ? f.winRate - (aWithout.winRate + bWithout.winRate) / 2 : null
+      });
+    });
+
+    const withWithout = playerList.map(p => {
+      const mine = new Set(players[p.id].stat.keys);
+      const st = blank();
+      byMatch.forEach((list, k) => {
+        const m = prepared.matchIndex.get(k);
+        if (!mine.has(k) && p.clubs.includes(String(m.clubId))) addMatch(st, m, k);
+      });
+      const without = finish(st);
+      const ready = p.matches >= CHEMISTRY.minShared && without.matches >= CHEMISTRY.minWithout;
+      return { id: p.id, name: p.name, with: p, without, diff: ready ? p.winRate - without.winRate : null, ready };
+    }).sort((a, b) => (b.diff === null ? -999 : b.diff) - (a.diff === null ? -999 : a.diff));
+
+    const comboList = [...combos.entries()].map(([ck, st]) => {
+      const parts = ck.split("|").map(x => { const [id, g] = x.split(":"); return { id, name: players[id].name, group: g }; });
+      return Object.assign(finish(st), { key: ck, players: parts });
+    }).filter(c => c.matches >= CHEMISTRY.minCombo)
+      .sort((a, b) => b.winRate - a.winRate || b.goalDiffPerMatch - a.goalDiffPerMatch || b.matches - a.matches);
+
+    const lineupList = [...lineups.entries()].map(([lk, st]) =>
+      Object.assign(finish(st), { key: lk, players: lk.split("|").map(id => ({ id, name: players[id].name })) }))
+      .filter(l => l.matches >= CHEMISTRY.minLineup)
+      .sort((a, b) => b.winRate - a.winRate || b.goalDiffPerMatch - a.goalDiffPerMatch || b.matches - a.matches);
+
+    const matrixPlayers = playerList.filter(p => p.matches >= CHEMISTRY.minShared)
+      .sort((a, b) => b.matches - a.matches || a.name.localeCompare(b.name));
+    const cell = (a, b) => {
+      const pk = a < b ? a + "|" + b : b + "|" + a;
+      const p = pairList.find(x => x.key === pk);
+      return p ? { key: pk, shared: p.matches, winRate: p.winRate, qualified: p.qualified } : { key: pk, shared: 0, winRate: null, qualified: false };
+    };
+
+    const qualified = pairList.filter(p => p.qualified);
+    const attacking = qualified.slice().sort((a, b) => b.involvementsPerMatch - a.involvementsPerMatch).slice(0, 5);
+
+    return {
+      overall,
+      players: playerList,
+      pairs: pairList,
+      qualifiedPairs: qualified.slice().sort((a, b) => b.winRate - a.winRate || b.goalDiffPerMatch - a.goalDiffPerMatch),
+      withWithout,
+      combos: comboList.slice(0, 8),
+      lineups: lineupList.slice(0, 6),
+      attacking,
+      matrix: {
+        players: matrixPlayers.map(p => ({ id: p.id, name: p.name, matches: p.matches })),
+        cells: matrixPlayers.map(a => matrixPlayers.map(b => a.id === b.id ? null : cell(a.id, b.id)))
+      },
+      awards: partnershipAwards(prepared, rows, qualified, lineupList, overall),
+      thresholds: CHEMISTRY,
+      note: CORRELATION_NOTE
+    };
+  }
+
+  function partnershipCard(def, fields) {
+    return Object.assign({ key: def.key, title: def.title, description: def.description, kind: "partnership",
+      players: [], value: null, stats: [], sample: null, winner: null }, fields || {});
+  }
+
+  function pairStats(p) {
+    return [
+      p.wins + "W " + p.draws + "D " + p.losses + "L together (" + fmt(p.winRate, 0) + "% wins)",
+      fmt(p.goalsForPerMatch, 1) + " scored, " + fmt(p.goalsAgainstPerMatch, 1) + " conceded per match together"
+    ];
+  }
+
+  function partnershipAwards(prepared, rows, qualified, lineups, overall) {
+    const DEFS = {
+      dynamicDuo: { key: "dynamicDuo", title: "🤜🤛 Dynamic Duo", description: "Best win rate as a pair (" + CHEMISTRY.minShared + "+ matches together), above the squad's overall win rate." },
+      dreamTeam: { key: "dreamTeam", title: "🌈 Dream Team", description: "Best win rate for an exact lineup of " + CHEMISTRY.minLineupSize + "+ squad players (" + CHEMISTRY.minLineup + "+ matches)." },
+      divorce: { key: "divorce", title: "💔 Divorce Pending", description: "Lowest win rate as a pair (" + CHEMISTRY.minShared + "+ matches together), below the squad's overall win rate." },
+      betterTogether: { key: "betterTogether", title: "🧩 Better Together", description: "Biggest jump in win rate when the pair play together compared with each of them without the other (" + CHEMISTRY.minWithout + "+ matches apart each)." },
+      carry: { key: "carry", title: "🏋️ The Carry", description: "Highest average match Panda Score in defeats (" + CHEMISTRY.minCarryLosses + "+ scored losses). Played well while the team did not." }
+    };
+    const pairCard = (def, p, value) => partnershipCard(def, {
+      players: p.players, winner: { id: p.players[0].id, name: p.players.map(x => x.name).join(" & ") },
+      value, stats: pairStats(p).map(text => ({ text })), sample: plural(p.matches, "match", "matches") + " together"
+    });
+    const base = overall.winRate;
+
+    const best = qualified.slice().sort((a, b) => b.winRate - a.winRate || b.goalDiffPerMatch - a.goalDiffPerMatch || b.matches - a.matches)[0];
+    const worst = qualified.slice().sort((a, b) => a.winRate - b.winRate || a.goalDiffPerMatch - b.goalDiffPerMatch || b.matches - a.matches)[0];
+    const uplift = qualified.filter(p => p.uplift !== null && p.uplift > 0).sort((a, b) => b.uplift - a.uplift)[0];
+    const lineup = lineups.find(l => base === null || l.winRate > base);
+
+    const losses = {};
+    rows.forEach(r => {
+      if (r.result !== "loss") return;
+      const s = matchScore(prepared, r);
+      if (s) (losses[r.playerId] = losses[r.playerId] || []).push(s.score);
+    });
+    const carry = Object.entries(losses)
+      .filter(([, scores]) => scores.length >= CHEMISTRY.minCarryLosses)
+      .map(([id, scores]) => ({ id, average: mean(scores), matches: scores.length, best: Math.max(...scores) }))
+      .filter(x => x.average >= CHEMISTRY.carryFloor)
+      .sort((a, b) => b.average - a.average)[0];
+    const nm = names(prepared);
+
+    return [
+      best && base !== null && best.winRate > base ? pairCard(DEFS.dynamicDuo, best, fmt(best.winRate, 0) + "% wins") : partnershipCard(DEFS.dynamicDuo),
+      lineup ? partnershipCard(DEFS.dreamTeam, {
+        players: lineup.players, winner: { id: lineup.players[0].id, name: lineup.players.map(x => x.name).join(", ") },
+        value: fmt(lineup.winRate, 0) + "% wins",
+        stats: [{ text: lineup.wins + "W " + lineup.draws + "D " + lineup.losses + "L · " + fmt(lineup.goalsForPerMatch, 1) + "–" + fmt(lineup.goalsAgainstPerMatch, 1) + " per match" }],
+        sample: plural(lineup.matches, "match", "matches")
+      }) : partnershipCard(DEFS.dreamTeam),
+      worst && worst !== best && base !== null && worst.winRate < base ? pairCard(DEFS.divorce, worst, fmt(worst.winRate, 0) + "% wins") : partnershipCard(DEFS.divorce),
+      uplift ? Object.assign(pairCard(DEFS.betterTogether, uplift, "+" + fmt(uplift.uplift, 0) + " pts"), {
+        stats: [
+          { text: fmt(uplift.winRate, 0) + "% wins together over " + plural(uplift.matches, "match", "matches") },
+          { text: uplift.players[0].name + " without " + uplift.players[1].name + ": " + fmt(uplift.aWithout.winRate, 0) + "% (" + uplift.aWithout.matches + ")" },
+          { text: uplift.players[1].name + " without " + uplift.players[0].name + ": " + fmt(uplift.bWithout.winRate, 0) + "% (" + uplift.bWithout.matches + ")" }
+        ]
+      }) : partnershipCard(DEFS.betterTogether),
+      carry ? partnershipCard(DEFS.carry, {
+        players: [{ id: carry.id, name: nm[carry.id] }], winner: { id: carry.id, name: nm[carry.id] },
+        value: fmt(carry.average, 0) + " avg in defeats",
+        stats: [{ text: "Best in a defeat: " + fmt(carry.best, 0) }, { text: "A typical match scores 50" }],
+        sample: plural(carry.matches, "scored loss", "scored losses")
+      }) : partnershipCard(DEFS.carry)
+    ];
+  }
+
+  // ----------------------------------------------------------- rivalries
+
+  // Club comparison. Ignores the club filter (it compares clubs); follows the
+  // period and match type. By default it trims to the window every club with
+  // enough matches has played in, so one club's older history cannot skew it.
+  function rivalries(prepared, state, now, windowMode) {
+    const f = I.filtersFor(state, now);
+    let matches = I.filteredMatches(prepared, { clubIds: null, matchTypes: f.matchTypes, from: f.from, to: f.to });
+    const clubIds = Object.keys(prepared.clubs);
+    const spans = clubIds.map(id => {
+      const ts = matches.filter(m => String(m.clubId) === id && m.timestampUnix).map(m => m.timestampUnix);
+      return ts.length >= RIVALRY_MIN_MATCHES ? { id, first: Math.min(...ts), last: Math.max(...ts) } : null;
+    }).filter(Boolean);
+    let window = null;
+    if (windowMode !== "all" && spans.length >= 2) {
+      const from = Math.max(...spans.map(s => s.first));
+      const to = Math.min(...spans.map(s => s.last));
+      if (from <= to) window = { from, to };
+    }
+    if (window) matches = matches.filter(m => m.timestampUnix >= window.from && m.timestampUnix <= window.to);
+    const keys = new Set(matches.map(m => m.clubId + "|" + m.matchId));
+    const rows = prepared.rows.filter(r => keys.has(keyOf(r)) && S.isAppearance(r));
+
+    const clubs = clubIds.map(id => clubCard(prepared, id, matches.filter(m => String(m.clubId) === id), rows.filter(r => String(r.clubId) === id)));
+    const groupRows = f.groups ? rows.filter(r => f.groups.includes(S.positionGroup(r))) : rows;
+    return {
+      window: window ? { from: window.from * 1000, to: window.to * 1000 } : null,
+      windowMode: windowMode === "all" ? "all" : "common",
+      commonPossible: spans.length >= 2,
+      clubs,
+      players: playersAcrossClubs(prepared, groupRows),
+      minMatches: RIVALRY_MIN_MATCHES
+    };
+  }
+
+  function clubCard(prepared, id, matches, rows) {
+    const sorted = matches.slice().sort((a, b) => b.timestampUnix - a.timestampUnix);
+    const margin = m => (Number(m.goals) || 0) - (Number(m.goalsAgainst) || 0);
+    const byMargin = sorted.slice().sort((a, b) => margin(b) - margin(a) || (Number(b.goals) || 0) - (Number(a.goals) || 0));
+    const best = byMargin[0] && margin(byMargin[0]) > 0 ? byMargin[0] : null;
+    const worst = byMargin.length && margin(byMargin[byMargin.length - 1]) < 0 ? byMargin[byMargin.length - 1] : null;
+
+    // Event-based team totals only from matches where every appearance has a
+    // complete event log; otherwise the team total would be short.
+    const byMatch = {};
+    rows.forEach(r => { (byMatch[keyOf(r)] = byMatch[keyOf(r)] || []).push(r); });
+    const complete = Object.values(byMatch).filter(list => list.every(S.eventsUsable));
+    const perMatch = (list, field) => list.length ? sum(list.map(ms => sum(ms.map(r => num(r[field]) || 0)))) / list.length : null;
+    const all = Object.values(byMatch);
+    const passesMade = sum(rows.map(r => num(r.passesMade) || 0));
+    const passAttempts = sum(rows.map(r => num(r.passAttempts) || 0));
+    const tacklesMade = sum(rows.map(r => num(r.tacklesMade) || 0));
+    const tackleAttempts = sum(rows.map(r => num(r.tackleAttempts) || 0));
+    return {
+      id,
+      name: prepared.clubs[id],
+      qualified: matches.length >= RIVALRY_MIN_MATCHES,
+      record: record(matches),
+      league: record(matches.filter(m => m.matchType === "leagueMatch")),
+      playoff: record(matches.filter(m => m.matchType === "playoffMatch")),
+      form: sorted.slice(0, 5).map(m => m.result),
+      best: best ? { label: matchLabel(prepared, best), when: best.timestampUnix * 1000 } : null,
+      worst: worst ? { label: matchLabel(prepared, worst), when: worst.timestampUnix * 1000 } : null,
+      output: {
+        passAccuracy: passAttempts ? passesMade / passAttempts * 100 : null,
+        passesPerMatch: perMatch(all, "passesMade"),
+        shotsPerMatch: perMatch(all, "shots"),
+        tackleSuccess: tackleAttempts ? tacklesMade / tackleAttempts * 100 : null,
+        tacklesPerMatch: perMatch(all, "tacklesMade"),
+        interceptionsPerMatch: perMatch(complete, "interceptions"),
+        eventMatches: complete.length,
+        matchesWithRows: all.length
+      }
+    };
+  }
+
+  function playersAcrossClubs(prepared, rows) {
+    return S.groupByPlayer(rows).map(p => {
+      const byClub = {};
+      p.rows.forEach(r => { (byClub[r.clubId] = byClub[r.clubId] || []).push(r); });
+      const clubs = Object.entries(byClub)
+        .filter(([, list]) => list.length >= RIVALRY_MIN_MATCHES)
+        .map(([id, list]) => {
+          const scores = list.map(r => matchScore(prepared, r)).filter(Boolean).map(s => s.score);
+          const results = list.map(r => r.result).filter(Boolean);
+          return {
+            id, name: prepared.clubs[id], appearances: list.length,
+            score: mean(scores), scored: scores.length,
+            winRate: results.length ? results.filter(r => r === "win").length / results.length * 100 : null,
+            goalInvolvementsPerMatch: sum(list.map(involvement)) / list.length
+          };
+        })
+        .sort((a, b) => (b.score || 0) - (a.score || 0));
+      const scored = clubs.filter(c => c.score !== null);
+      return {
+        id: p.id, name: names(prepared)[p.id] || p.name, clubs,
+        spread: scored.length >= 2 ? scored[0].score - scored[scored.length - 1].score : null
+      };
+    }).filter(p => p.clubs.length >= 2).sort((a, b) => (b.spread || 0) - (a.spread || 0));
+  }
+
+  // -------------------------------------------------------- playing style
+
+  // Shares divide counters from the same source (both event-log counts, on
+  // appearances with a complete log). Each share has a "typical" value built
+  // from the same mix of position groups the player actually played.
+  const shareCache = new WeakMap();
+
+  function shareOf(rows, numFields, denFields) {
+    const usable = rows.filter(r => S.isAppearance(r) && S.eventsUsable(r) &&
+      numFields.concat(denFields).every(f => num(r[f]) !== null));
+    const numerator = sum(usable.map(r => sum(numFields.map(f => num(r[f])))));
+    const denominator = sum(usable.map(r => sum(denFields.map(f => num(r[f])))));
+    return { numerator, denominator, matches: usable.length };
+  }
+
+  function peerShare(allRows, group, numFields, denFields) {
+    let cache = shareCache.get(allRows);
+    if (!cache) {
+      cache = new Map();
+      shareCache.set(allRows, cache);
+    }
+    const id = group + "|" + numFields.join("+") + "/" + denFields.join("+");
+    if (!cache.has(id)) {
+      const s = shareOf(allRows.filter(r => S.positionGroup(r) === group), numFields, denFields);
+      cache.set(id, s.denominator ? s.numerator / s.denominator : null);
+    }
+    return cache.get(id);
+  }
+
+  function styleShare(rows, allRows, def) {
+    const mine = shareOf(rows, def.num, def.den);
+    const scale = def.scale || 100;
+    if (mine.denominator < def.min) {
+      return { value: null, needs: "Needs " + def.min + "+ " + def.denLabel + " (has " + mine.denominator + ")", matches: mine.matches };
+    }
+    let expectedNum = 0;
+    let weight = 0;
+    S.GROUPS.forEach(g => {
+      const groupShare = shareOf(rows.filter(r => S.positionGroup(r) === g), def.num, def.den);
+      const peer = peerShare(allRows, g, def.num, def.den);
+      if (!groupShare.denominator || peer === null) return;
+      expectedNum += peer * groupShare.denominator;
+      weight += groupShare.denominator;
+    });
+    return {
+      value: mine.numerator / mine.denominator * scale,
+      expected: weight ? expectedNum / weight * scale : null,
+      numerator: mine.numerator,
+      denominator: mine.denominator,
+      matches: mine.matches
+    };
+  }
+
+  function styleCount(rows, allRows, key) {
+    const agg = S.aggregate(rows, key);
+    if (!agg.matchesWithData) return { value: null, needs: "No matches with this stat", matches: 0 };
+    const adj = I.roleAdjusted(rows, allRows, key);
+    return {
+      total: agg.total, perMatch: agg.perMatch, per90: agg.per90,
+      value: agg.per90 !== null ? agg.per90 : agg.perMatch,
+      unit: agg.per90 !== null ? "/90" : "/match",
+      expected: adj ? adj.expected : null,
+      matches: agg.matchesWithData
+    };
+  }
+
+  // Assists and second assists, both from the event log, on the same matches.
+  function creativeInvolvement(rows) {
+    const s = shareOf(rows, ["eventAssists", "secondAssists"], []);
+    const usable = rows.filter(r => S.isAppearance(r) && S.eventsUsable(r) && num(r.eventAssists) !== null && num(r.secondAssists) !== null);
+    const seconds = usable.map(r => num(r.secondsPlayed));
+    const known = seconds.length && seconds.every(x => x !== null && x > 0);
+    return {
+      total: s.numerator, matches: s.matches,
+      perMatch: s.matches ? s.numerator / s.matches : null,
+      per90: known ? s.numerator / sum(seconds) * S.SECONDS_PER_90 : null
+    };
+  }
+
+  const STYLE = [
+    { key: "creating", label: "⚽ Goals & creativity", items: [
+      { type: "count", key: "goals", label: "Goals" },
+      { type: "count", key: "assists", label: "Assists" },
+      { type: "count", key: "secondAssists", label: "Second assists" },
+      { type: "creative", label: "Creative involvement", description: "Assists plus second assists, from matches with a complete event log. They never overlap: a second assist is the pass before the assist." }
+    ] },
+    { key: "finishing", label: "🎯 Shooting & finishing", items: [
+      { type: "share", label: "Shots from inside the box", num: ["shotsOnTargetInsideBox", "shotsOffTargetInsideBox"],
+        den: ["shotsOnTargetInsideBox", "shotsOffTargetInsideBox", "shotsOnTargetOutsideBox", "shotsOffTargetOutsideBox"],
+        min: 8, denLabel: "located shots", description: "Share of shots taken inside the box. The rest came from outside it." },
+      { type: "share", label: "Weak-foot goals", num: ["goalsWeakFoot"], den: ["eventGoals"], min: STYLE_MIN.goals, denLabel: "goals",
+        description: "Share of goals scored with the weaker foot (both from the event log)." },
+      { type: "share", label: "First-time goals", num: ["goalsFirstTime"], den: ["eventGoals"], min: STYLE_MIN.goals, denLabel: "goals",
+        description: "Share of goals hit first time." }
+    ] },
+    { key: "passing", label: "🔁 Passing style", items: [
+      { type: "share", label: "First-time passing", num: ["firstTimePasses"], den: ["passesCompleted", "passesFailed"], min: 30, denLabel: "logged passes",
+        description: "First-time passes per 100 logged pass attempts. A tempo measure, not a success rate." },
+      { type: "share", label: "Forward ambition", num: ["passesCompletedForward", "passesFailedForward"],
+        den: ["passesCompletedForward", "passesFailedForward", "passesCompletedBackward", "passesFailedBackward", "passesCompletedSideways", "passesFailedSideways"],
+        min: 30, denLabel: "passes with a direction", description: "Share of passes with a recorded direction played forward." },
+      { type: "share", label: "Long-ball share", num: ["passesCompletedLong", "passesFailedLong"],
+        den: ["passesCompletedShort", "passesFailedShort", "passesCompletedMedium", "passesFailedMedium", "passesCompletedLong", "passesFailedLong"],
+        min: 30, denLabel: "passes with a length", description: "Share of passes with a recorded length that were long." }
+    ] },
+    { key: "discipline", label: "🛡️ Tackling risk & discipline", items: [
+      { type: "count", key: "foulsWon", label: "Fouls won" },
+      { type: "share", label: "Fouls per 10 tackle attempts", num: ["foulsConceded"], den: ["tacklesWon", "tacklesLost"], scale: 10, unit: "",
+        min: STYLE_MIN.perTackle, denLabel: "logged tackle attempts",
+        description: "Fouls conceded for every 10 tackles attempted (event log). A risk rate, not a percentage: fouls can happen without a tackle." },
+      { type: "count", key: "dangerousTackles", label: "Dangerous tackles" },
+      { type: "count", key: "yellowCards", label: "Yellow cards" }
+    ] },
+    { key: "aerial", label: "✈️ Aerial duels", items: [
+      { type: "count", key: "aerialDuelsWonAttacking", label: "Attacking aerials won" },
+      { type: "count", key: "aerialDuelsWonDefending", label: "Defensive aerials won" },
+      { type: "share", label: "Aerials won in attack", num: ["aerialDuelsWonAttacking"], den: ["aerialDuelsWonAttacking", "aerialDuelsWonDefending"],
+        min: 5, denLabel: "aerials won", description: "Share of aerial duels won that were attacking. EA does not record lost aerials, so there is no success rate." }
+    ] },
+    { key: "positioning", label: "📍 Positioning", items: [
+      { type: "count", key: "outOfPosition", label: "Out-of-position flags" },
+      { type: "share", label: "Severe positioning errors", num: ["outOfPositionSeverity4", "outOfPositionSeverity5"],
+        den: ["outOfPositionSeverity1", "outOfPositionSeverity2", "outOfPositionSeverity3", "outOfPositionSeverity4", "outOfPositionSeverity5"],
+        min: STYLE_MIN.severity, denLabel: "graded flags", lowerIsBetter: true,
+        description: "Share of graded out-of-position flags at severity 4 or 5 of 5." },
+      { type: "severity", label: "Severity spread" }
+    ] },
+    { key: "decisions", label: "🧠 Decision feedback", items: [
+      { type: "share", label: "Best option taken", num: ["feedbackBestOptionTaken"],
+        den: ["feedbackBestOptionTaken", "feedbackGoodOptionTaken", "feedbackShouldHavePassedElsewhere"], min: STYLE_MIN.graded, denLabel: "graded decisions",
+        description: "EA graded the pass as the best option, as a share of graded passing decisions." },
+      { type: "share", label: "Missed a better pass", num: ["feedbackShouldHavePassedElsewhere"],
+        den: ["feedbackBestOptionTaken", "feedbackGoodOptionTaken", "feedbackShouldHavePassedElsewhere"], min: STYLE_MIN.graded, denLabel: "graded decisions",
+        lowerIsBetter: true, description: "EA said a better pass was on, as a share of graded passing decisions." },
+      { type: "count", key: "noGoodOption", label: "No good option" }
+    ] }
+  ];
+
+  function severitySpread(rows) {
+    const fields = [1, 2, 3, 4, 5].map(i => "outOfPositionSeverity" + i);
+    const s = shareOf(rows, fields, fields);
+    if (s.denominator < STYLE_MIN.severity) return { value: null, needs: "Needs " + STYLE_MIN.severity + "+ graded flags (has " + s.denominator + ")" };
+    const usable = rows.filter(r => S.isAppearance(r) && S.eventsUsable(r) && fields.every(f => num(r[f]) !== null));
+    const counts = fields.map(f => sum(usable.map(r => num(r[f]))));
+    return { counts, total: s.denominator, matches: s.matches };
+  }
+
+  function playingStyle(prepared, playerRows) {
+    const allRows = prepared.rows;
+    return STYLE.map(section => ({
+      key: section.key,
+      label: section.label,
+      items: section.items.map(def => {
+        if (def.type === "count") {
+          const metric = S.getMetric(def.key);
+          return Object.assign({ type: "count", label: def.label, description: metric.description, direction: metric.higherIsBetter,
+            confidence: metric.confidence }, styleCount(playerRows, allRows, def.key));
+        }
+        if (def.type === "creative") return Object.assign({ type: "creative", label: def.label, description: def.description }, creativeInvolvement(playerRows));
+        if (def.type === "severity") return Object.assign({ type: "severity", label: def.label }, severitySpread(playerRows));
+        return Object.assign({ type: "share", label: def.label, description: def.description, unit: def.unit === undefined ? "%" : def.unit,
+          denLabel: def.denLabel, lowerIsBetter: !!def.lowerIsBetter }, styleShare(playerRows, allRows, def));
+      })
+    }));
+  }
+
+  // ----------------------------------------------------------- archetypes
+
+  // Observed usage only: which archetype ids the squad actually played.
+  function squadArchetypes(prepared, state, now) {
+    const filters = Object.assign(I.filtersFor(state, now), { groups: null });
+    const rows = S.filterRows(prepared.rows, filters).filter(S.isAppearance);
+    const nm = names(prepared);
+    const usage = {};
+    const groupApps = {};
+    rows.forEach(r => {
+      const g = S.positionGroup(r);
+      if (g) groupApps[g] = (groupApps[g] || 0) + 1;
+      if (!r.archetypeId) return;
+      const id = String(r.archetypeId);
+      const u = usage[id] || (usage[id] = { id, name: S.archetypeName(id), appearances: 0, players: {}, groups: {}, scores: {} });
+      u.appearances++;
+      u.players[r.playerId] = (u.players[r.playerId] || 0) + 1;
+      if (g) u.groups[g] = (u.groups[g] || 0) + 1;
+      const s = matchScore(prepared, r);
+      if (s) (u.scores[s.group] = u.scores[s.group] || []).push(s.score);
+    });
+    const total = sum(Object.values(groupApps));
+    const popularity = Object.values(usage).map(u => ({
+      id: u.id, name: u.name, appearances: u.appearances,
+      share: total ? u.appearances / total * 100 : null,
+      players: Object.entries(u.players).sort((a, b) => b[1] - a[1]).map(([id, n]) => ({ id, name: nm[id] || id, appearances: n })),
+      groups: u.groups,
+      // Per position group only: an archetype's score is never averaged across roles.
+      scoreByGroup: Object.entries(u.scores).map(([g, scores]) => ({ group: g, average: mean(scores), matches: scores.length }))
+        .sort((a, b) => b.matches - a.matches)
+    })).sort((a, b) => b.appearances - a.appearances);
+
+    const gaps = Object.entries(groupApps)
+      .filter(([g, n]) => g !== "GK" && total && n / total >= 0.15)
+      .map(([g, n]) => {
+        const inGroup = popularity.filter(u => u.groups[g]).sort((a, b) => b.groups[g] - a.groups[g]);
+        const untried = Object.entries(I.ARCHETYPE_PROFILES)
+          .filter(([id, prof]) => prof.groups.includes(g) && !inGroup.some(u => u.id === id))
+          .map(([id, prof]) => ({ id, name: S.archetypeName(id), focus: prof.focus }));
+        const top = inGroup[0];
+        const reliance = top && top.groups[g] / n >= 0.6 ? { id: top.id, name: top.name, share: top.groups[g] / n * 100 } : null;
+        return { group: g, appearances: n, used: inGroup.map(u => ({ id: u.id, name: u.name, appearances: u.groups[g] })), untried, reliance };
+      })
+      .sort((a, b) => b.appearances - a.appearances);
+    return { popularity, gaps, note: I.ARCHETYPE_NOTE };
+  }
+
+  return {
+    SESSION_GAP_SECONDS,
+    CHEMISTRY,
+    RECORDS,
+    STREAKS,
+    STYLE,
+    CORRELATION_NOTE,
+    sessions,
+    matchday,
+    chatSummary,
+    records,
+    personalRecords,
+    brokenRecords,
+    chemistry,
+    rivalries,
+    playingStyle,
+    squadArchetypes
+  };
+})();
+
+// ---- client/App.js ----
+// ==========================================
+// PANDAMETRICS V5 - DASHBOARD UI
+// ==========================================
+//
+// Rendering only: all numbers come from PandaInsights / PandaMatchday / PandaStats.
 // Every interpolated string goes through esc().
 
 (function () {
@@ -2662,6 +3866,7 @@ var PandaInsights = (function () {
 
   const S = PandaStats;
   const I = PandaInsights;
+  const M = PandaMatchday;
 
   const VIEWS = [
     ["overview", "🐼 Panda Den"],
@@ -2672,15 +3877,33 @@ var PandaInsights = (function () {
     ["awards", "🌟 Awards"]
   ];
 
-  // Which global filters each section uses, shown under the filters.
+  // Which global filters each section (and subtab) uses, shown under the filters.
   const FILTER_NOTES = {
-    overview: "Everything follows the filters. The noticeboard is the last complete week for the selected club and position, so it ignores the period.",
-    rankings: "",
+    overview: "The matchday report covers a whole night for the selected club, so it ignores the period and position. Everything else follows the filters; form ignores the period.",
+    rankings: {
+      scores: "",
+      rivalries: "Club rivalries compare all three clubs, so they ignore the club filter. Period applies; position only changes the player-by-club table."
+    },
     evolution: "Form (last 5 vs previous 5) ignores the period filter.",
-    lab: "Badges follow the filters. Form ignores the period filter.",
-    squad: "Badges follow the filters. Form and the build advisor use every match for the selected club and position.",
-    awards: "Selected period follows all three filters. Weekly Bamboo is the noticeboard's week for the selected club and position."
+    lab: "Stats, style and badges follow the filters. Form ignores the period; personal bests are all-time for the selected club and position.",
+    squad: {
+      cards: "Badges follow the filters. Form and the build advisor use every match for the selected club and position.",
+      chemistry: "Chemistry follows the club and period. Position is ignored: a partnership counts every match two players shared, whatever their roles.",
+      archetypes: "Archetype usage follows the club and period. Position is ignored so every role shows."
+    },
+    awards: {
+      week: "Weekly Bamboo is the last complete week for the selected club and position, so it ignores the period.",
+      period: "Selected-period awards follow all three filters.",
+      records: "Records are all-time for the selected club and position, so they ignore the period."
+    }
   };
+
+  function filterNote() {
+    const note = FILTER_NOTES[state.view];
+    if (typeof note === "string") return note;
+    const sub = state.view === "rankings" ? state.rankTab : state.view === "squad" ? state.squadTab : state.awardsScope;
+    return note[sub] || "";
+  }
 
   const state = Object.assign({}, I.DEFAULT_STATE, {
     view: "overview",
@@ -2688,6 +3911,11 @@ var PandaInsights = (function () {
     player: null,
     evoMode: window.matchMedia && window.matchMedia("(max-width: 700px)").matches ? "mini" : "squad",
     awardsScope: "week",
+    rankTab: "scores",
+    squadTab: "cards",
+    rivalWindow: "common",
+    session: null,
+    pair: null,
     scrollTo: null
   });
 
@@ -2765,7 +3993,7 @@ var PandaInsights = (function () {
   }
 
   function badgeChips(badges) {
-    return (badges || []).map(b => `<span class="chip persona" title="${esc(num(b.index, 1))}× typical for their positions${b.winner ? " · award winner" : ""}">${esc(b.title)}</span>`).join("");
+    return (badges || []).map(b => `<span class="chip persona" title="${b.byCount ? "Award winner" : esc(num(b.index, 1)) + "× typical for their positions" + (b.winner ? " · award winner" : "")}">${esc(b.title)}</span>`).join("");
   }
 
   function scoreButton(id, score, cls) {
@@ -2864,7 +4092,7 @@ var PandaInsights = (function () {
     const clubs = Object.entries(prepared.clubs);
     const opt = (value, label, current) => `<option value="${esc(value)}" ${String(value) === String(current) ? "selected" : ""}>${esc(label)}</option>`;
     const changed = state.club !== "all" || state.period !== "all" || state.group !== "all";
-    const note = FILTER_NOTES[state.view];
+    const note = filterNote();
     $("filters").innerHTML = `
       <div class="filters">
         <label>Club<select data-filter="club">${opt("all", "All clubs", state.club)}${clubs.map(([id, name]) => opt(id, name, state.club)).join("")}</select></label>
@@ -2909,7 +4137,9 @@ var PandaInsights = (function () {
 
   function awardCard(a) {
     const cls = a.kind === "personality" ? "persona" : a.shame ? "shame" : "";
-    const why = a.winner ? statLines(a.stats) : `<div class="muted small">${a.kind === "personality" ? "Nobody stood out enough (needs 1.25× typical for their positions)." : "No eligible winner yet."}</div>`;
+    const none = a.byCount ? "Nobody has done it yet in this filter."
+      : a.kind === "personality" ? "Nobody stood out enough (needs 1.25× typical for their positions)." : "No eligible winner yet.";
+    const why = a.winner ? statLines(a.stats) : `<div class="muted small">${none}</div>`;
     const footer = [
       a.shame && a.advice && a.winner ? "Redemption plan: " + esc(a.advice) : "",
       a.note ? esc(a.note) : "",
@@ -2919,21 +4149,97 @@ var PandaInsights = (function () {
       <div class="award-title">${esc(a.title)} ${a.experimental ? '<span class="badge exp" title="Uses an unverified community event mapping">🧪 Experimental data</span>' : ""}</div>
       <div class="award-player">${a.winner ? `<button class="name-link" data-player="${esc(a.winner.id)}">${esc(a.winner.name)}</button>` : "—"}</div>
       <div class="award-number">${a.value ? esc(a.value) : ""}</div>
+      ${a.winner && a.quip ? `<div class="award-quip">${esc(a.quip)}</div>` : ""}
       <div class="award-description">${esc(a.description)}</div>
       ${why}
       ${footer ? `<div class="award-footer">${footer}</div>` : ""}
     </div>`;
   }
 
-  function miniAward(a) {
-    return `<button class="mini-award ${a.kind === "personality" ? "persona" : a.shame ? "shame" : ""}" data-goto="awards">
-      <div class="muted small">${esc(a.title)}${a.experimental ? " 🧪" : ""}</div>
-      <div class="name">${a.winner ? esc(a.winner.name) : "—"}</div>
-      <div class="muted small">${a.value ? esc(a.value) : "No eligible player"}</div>
-    </button>`;
+  // ------------------------------------------------------------- overview
+
+  function dayLabel(unix) {
+    return new Date(unix * 1000).toLocaleDateString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "short" });
   }
 
-  // ------------------------------------------------------------- overview
+  function compactAward(a) {
+    const cls = a.kind === "personality" ? "persona" : a.shame ? "shame" : "";
+    const line = a.quip
+      || (["pandaOfWeek", "shotgunTarget"].includes(a.key) ? "Panda Score " + a.value + " · " + a.sample : "")
+      || (a.stats[0] && a.stats[0].text) || "";
+    return `<div class="award mini ${cls}">
+      <div class="award-title">${esc(a.title)}${a.experimental ? ' <span class="badge exp" title="Uses an unverified community event mapping">🧪</span>' : ""}</div>
+      <div class="award-player"><button class="name-link" data-player="${esc(a.winner.id)}">${esc(a.winner.name)}</button></div>
+      ${line ? `<div class="award-quip">${esc(line)}</div>` : ""}
+    </div>`;
+  }
+
+  function performance(p, cls) {
+    return `<div class="standout ${cls}">
+      <b class="score-pill ${cls}">${num(p.score, 0)}</b>
+      <div class="grow"><button class="name-link" data-player="${esc(p.id)}">${esc(p.name)}</button>
+        <span class="muted small">${esc(S.GROUP_LABELS[p.group] || p.group)} · ${esc(p.match)}</span>
+        ${p.line ? `<div class="small muted">${esc(p.line)}</div>` : ""}</div>
+    </div>`;
+  }
+
+  function brokenRecordRow(r) {
+    return `<div class="record-row">
+      <span class="chip ${r.scope === "squad" ? "good" : "persona"}">${r.scope === "squad" ? "🏅 Squad record" : "⭐ Personal best"}</span>
+      <span><b>${esc(r.label)}</b>: <button class="name-link" data-player="${esc(r.id)}">${esc(r.name)}</button> ${esc(r.display)}
+      <span class="muted small">vs ${esc(r.opponent || "?")} · previous best ${esc(r.previousDisplay)}</span></span>
+    </div>`;
+  }
+
+  function matchdayPanel(md) {
+    const s = md.session;
+    if (!s) {
+      return `<div class="panel matchday"><div class="eyebrow">🌙 LAST NIGHT'S CARNAGE</div><p>No official matches for this club yet. The first session report appears after the first synced match.</p></div>`;
+    }
+    const rec = s.record;
+    const h = s.headline;
+    const options = md.sessions.map(x => `<option value="${esc(x.id)}" ${x.id === s.id ? "selected" : ""}>${esc(dateLabel(x.start * 1000, true))} · ${x.matches} match${x.matches === 1 ? "" : "es"}</option>`).join("");
+    const headline = [h.panda, h.shotgun, h.goldenBoot, h.assistKing, h.passionate].filter(a => a && a.winner).map(compactAward).join("");
+    const best = s.standouts.best.map(p => performance(p, "hi")).join("");
+    const worst = s.standouts.worst.map(p => performance(p, "lo")).join("");
+    const sp = s.surprise;
+    const surprise = sp ? `<div class="note">${sp.change > 0 ? "😲 <b>Biggest surprise</b>" : "🥶 <b>Off night</b>"}: <button class="name-link" data-player="${esc(sp.id)}">${esc(sp.name)}</button> averaged <b>${num(sp.tonight, 0)}</b> over ${sp.matches} match${sp.matches === 1 ? "" : "es"} against a usual ${num(sp.usual, 0)} from ${sp.history} earlier matches (${signed(sp.change, 0)}).</div>` : "";
+    const matches = s.matches.map(m => `
+      <div class="match-row">
+        <span class="form ${esc(m.result)}">${esc((m.result || "?")[0].toUpperCase())}</span>
+        <span class="grow">${esc(prepared.clubs[m.clubId] || m.clubId)} <span class="muted">vs</span> ${esc(m.opponentName)}</span>
+        <b>${m.goals}–${m.goalsAgainst}</b>
+        <span class="muted small">${dateLabel(m.timestampUnix * 1000, true)}${m.matchType === "playoffMatch" ? " · Playoff" : ""}</span>
+      </div>`).join("");
+    return `<div class="panel matchday">
+      <div class="eyebrow">${s.position === 0 ? "🌙 LAST NIGHT'S CARNAGE" : "📼 FROM THE ARCHIVE"}</div>
+      <div class="session-nav">
+        <button data-session="${esc(s.older || "")}" ${s.older ? "" : "disabled"} aria-label="Older session">◀</button>
+        <select id="sessionPick" aria-label="Pick a session">${options}</select>
+        <button data-session="${esc(s.newer || "")}" ${s.newer ? "" : "disabled"} aria-label="Newer session">▶</button>
+      </div>
+      <h2>${esc(dayLabel(s.start))} · ${esc(s.clubs.join(" + "))}</h2>
+      <div class="scoreline">
+        <span><b>${rec.played}</b>played</span><span><b>${rec.wins}-${rec.draws}-${rec.losses}</b>W-D-L</span>
+        <span><b>${num(rec.winRate, 0)}%</b>wins</span><span><b>${rec.goalsFor}–${rec.goalsAgainst}</b>goals</span>
+      </div>
+      ${headline ? `<div class="award-grid compact">${headline}</div>` : '<p class="small">Nobody played enough matches tonight for awards.</p>'}
+      ${best || worst ? `<div class="grid two standouts">
+        <div><h3>🌟 Standout performances</h3>${best || '<div class="muted small">Nobody hit 60 tonight.</div>'}</div>
+        <div><h3>🫠 Ones to forget</h3>${worst || '<div class="muted small">Nobody dipped under 40. Respectable.</div>'}</div>
+      </div>` : ""}
+      ${surprise}
+      ${s.records.length ? `<h3>🏅 Records broken</h3>${s.records.slice(0, 4).map(brokenRecordRow).join("")}${s.records.length > 4 ? `<div class="muted small">+${s.records.length - 4} more personal bests</div>` : ""}` : ""}
+      ${s.fun.length ? `<h3>🎭 Tonight's characters</h3><div class="award-grid compact">${s.fun.map(compactAward).join("")}</div>` : ""}
+      <div class="share">
+        <button id="copyShare">📋 Copy for the group chat</button>
+        <span id="copyStatus" class="muted small" role="status"></span>
+        <details><summary>Preview the message</summary><textarea id="shareText" readonly rows="12">${esc(s.share)}</textarea></details>
+      </div>
+      <details><summary>${rec.played} match${rec.played === 1 ? "" : "es"} in this session</summary>${matches}</details>
+      <p class="small muted">A session is every match with less than ${md.gapHours} hours between them. Awards need ${s.minMatches}+ matches that night (${s.eligible} eligible); Shotgun Target needs two eligible players. Standouts are single-match Panda Scores of 60+ or under 40.</p>
+    </div>`;
+  }
 
   function formRow(p, metricKey) {
     return `<div class="form-row">
@@ -2959,7 +4265,10 @@ var PandaInsights = (function () {
       </div>`).join("") || empty("No official matches in this filter.", "Try All clubs or All recorded.", "🏟️");
 
     const pick = key => bamboo.week ? bamboo.awards.hall.concat(bamboo.awards.shame).find(a => a.key === key) : null;
-    const headline = ["pandaOfWeek", "shotgunTarget"].map(pick).filter(Boolean).concat(ch.funny);
+    const weekWinner = (key, icon) => {
+      const a = pick(key);
+      return a && a.winner ? `<span>${icon} <button class="name-link" data-player="${esc(a.winner.id)}">${esc(a.winner.name)}</button> <span class="muted small">${esc(a.value)}</span></span>` : "";
+    };
 
     const recent = o.recent.map(m => `
       <div class="match-row">
@@ -2970,15 +4279,13 @@ var PandaInsights = (function () {
       </div>`).join("");
 
     $("overview").innerHTML = `
-      <div class="panel bamboo clubhouse">
-        <div class="eyebrow">🏟️ THE CLUBHOUSE NOTICEBOARD</div>
-        ${bamboo.week ? `
-          <h2>Week of ${dateLabel(bamboo.start)} – ${dateLabel(bamboo.end)}</h2>
-          <p>${bamboo.matches} official matches · <b>${bamboo.record.wins}W ${bamboo.record.draws}D ${bamboo.record.losses}L</b> · weekly winners need ${bamboo.minMatches}+ matches that week</p>
-          <div class="mini-awards">${headline.map(miniAward).join("")}</div>
-          <button class="link" data-goto="awards" data-goto-scope="week">Every weekly award and personality →</button>
-        ` : "<p>No complete week with official matches yet. Weekly winners appear after the first full Monday–Sunday week.</p>"}
-      </div>
+      ${matchdayPanel(M.matchday(prepared, state, new Date(), state.session))}
+
+      ${bamboo.week ? `<div class="panel bamboo-strip">
+        <span>🎋 <b>Weekly Bamboo</b> <span class="muted small">${dateLabel(bamboo.start)} – ${dateLabel(bamboo.end)} · ${bamboo.record.wins}W ${bamboo.record.draws}D ${bamboo.record.losses}L</span></span>
+        ${weekWinner("pandaOfWeek", "🐼")}${weekWinner("shotgunTarget", "🎯")}
+        <button class="link" data-goto="awards" data-goto-scope="week">Every weekly award →</button>
+      </div>` : ""}
 
       <div class="grid two">
         <div class="panel"><h3>🔥 In form</h3><p class="small">Average Panda Score, last 5 matches vs the 5 before.</p>${ch.hot.map(p => formRow(p, "pandaScore")).join("") || '<div class="muted small">Nobody is on a clear upswing (needs +3 over 3+ matches in both windows).</div>'}</div>
@@ -3076,8 +4383,14 @@ var PandaInsights = (function () {
     const catButtons = rk.categories.map(c =>
       `<button data-category="${esc(c.key)}" class="${state.category === c.key ? "active" : ""}">${esc(c.label)}</button>`).join("");
 
+    const tabs = subtabs([["scores", "🏆 Players"], ["rivalries", "🏟️ Club rivalries"]], state.rankTab, "rankTab");
+    if (state.rankTab === "rivalries") {
+      $("rankings").innerHTML = `<h2>🏆 Rankings</h2>${tabs}${rivalriesView()}`;
+      return;
+    }
     $("rankings").innerHTML = `
-      <h2>🏆 Panda Score standings</h2>
+      <h2>🏆 Rankings</h2>${tabs}
+      <h2>Panda Score standings</h2>
       <p>Position-adjusted overall performance.${esc(groupNote)} A player needs ${state.minMatches} scored matches before they are ranked. Tap a score to see why.</p>
       ${scoreExplainer()}
       <div class="panel">${scored || `<div class="muted">No player has ${state.minMatches} scored matches in this filter yet. Try a longer period.</div>`}</div>
@@ -3085,6 +4398,80 @@ var PandaInsights = (function () {
       <h2>Category leaderboards</h2>
       <div class="buttons scroll">${catButtons}</div>
       ${rk.categoryRankings(state.category).map(metricPanel).join("")}`;
+  }
+
+  function subtabs(tabs, current, key) {
+    return `<div class="buttons subtabs" role="tablist">${tabs.map(([k, l]) =>
+      `<button data-subtab="${esc(key)}:${esc(k)}" class="${current === k ? "active" : ""}" role="tab" aria-selected="${current === k}">${esc(l)}</button>`).join("")}</div>`;
+  }
+
+  function recordLine(r) {
+    const n = r.played === undefined ? r.matches : r.played;
+    return n ? `${r.wins}W ${r.draws}D ${r.losses}L · ${num(r.winRate, 0)}% wins` : "—";
+  }
+
+  function sampleLine(r, min) {
+    if (!r.matches) return "never";
+    return r.matches < min ? `only ${r.matches} match${r.matches === 1 ? "" : "es"}, too few to judge` : `${recordLine(r)} over ${r.matches}`;
+  }
+
+  function rivalriesView() {
+    const rv = M.rivalries(prepared, state, new Date(), state.rivalWindow);
+    const ranked = rv.clubs.filter(c => c.qualified);
+    const leader = (valueOf, low) => {
+      const list = ranked.filter(c => valueOf(c) !== null && valueOf(c) !== undefined);
+      if (list.length < 2) return null;
+      return list.slice().sort((a, b) => low ? valueOf(a) - valueOf(b) : valueOf(b) - valueOf(a))[0].id;
+    };
+    const leads = {
+      winRate: leader(c => c.record.winRate),
+      attack: leader(c => c.record.goalsForPerMatch),
+      defence: leader(c => c.record.goalsAgainstPerMatch, true),
+      passing: leader(c => c.output.passAccuracy)
+    };
+    const crown = (key, id) => leads[key] === id ? " 👑" : "";
+    const card = c => {
+      const o = c.output;
+      return `<div class="panel club rival${c.qualified ? "" : " thin"}">
+        <h3>${esc(c.name)}</h3>
+        ${c.record.played ? `
+          <div class="record"><b>${c.record.wins}</b>W <b>${c.record.draws}</b>D <b>${c.record.losses}</b>L</div>
+          <div class="win-rate">${bar(c.record.winRate)}<span>${num(c.record.winRate, 0)}% wins${crown("winRate", c.id)}</span></div>
+          <table class="weights compare">
+            <tr><th>Scored</th><td>${num(c.record.goalsForPerMatch, 2)} per match${crown("attack", c.id)}</td></tr>
+            <tr><th>Conceded</th><td>${num(c.record.goalsAgainstPerMatch, 2)} per match${crown("defence", c.id)}</td></tr>
+            <tr><th>League</th><td>${recordLine(c.league)}</td></tr>
+            <tr><th>Playoffs</th><td>${recordLine(c.playoff)}</td></tr>
+            <tr><th>Passing</th><td>${num(o.passAccuracy, 1)}% · ${num(o.passesPerMatch, 0)} completed per match${crown("passing", c.id)}</td></tr>
+            <tr><th>Attacking</th><td>${num(o.shotsPerMatch, 1)} shots per match</td></tr>
+            <tr><th>Defending</th><td>${num(o.tacklesPerMatch, 1)} tackles won per match (${num(o.tackleSuccess, 0)}%)${o.interceptionsPerMatch === null ? "" : ` · ${num(o.interceptionsPerMatch, 1)} interceptions <span class="muted small">(${o.eventMatches} of ${o.matchesWithRows} matches with full logs)</span>`}</td></tr>
+          </table>
+          <div class="muted small">Recent form</div><div class="forms" style="margin-bottom:6px">${formChips(c.form)}</div>
+          ${c.best ? `<div class="small">🥳 Best: ${esc(c.best.label)} <span class="muted">${esc(dateLabel(c.best.when))}</span></div>` : ""}
+          ${c.worst ? `<div class="small">😬 Worst: ${esc(c.worst.label)} <span class="muted">${esc(dateLabel(c.worst.when))}</span></div>` : ""}
+          ${c.qualified ? "" : `<div class="chip">Under ${rv.minMatches} matches: indicative only</div>`}`
+        : '<div class="muted small">No official matches in this window.</div>'}
+      </div>`;
+    };
+    const players = rv.players.map(p => `<div class="form-row">
+      <button class="name-link" data-player="${esc(p.id)}">${esc(p.name)}</button>
+      <span class="chips">${p.clubs.map(c => `<span class="chip">${esc(c.name)}: ${c.score === null ? "—" : num(c.score, 0)} <small>(${c.appearances} apps · ${num(c.winRate, 0)}% wins · ${num(c.goalInvolvementsPerMatch, 1)} G+A)</small></span>`).join("")}</span>
+    </div>`).join("");
+    const windowNote = rv.window
+      ? `Trimmed to ${dateLabel(rv.window.from)} – ${dateLabel(rv.window.to)}, when every club with ${rv.minMatches}+ matches was playing, so no club is judged on an older era.`
+      : rv.windowMode === "common" && rv.commonPossible ? "The clubs never overlapped in time, so this shows every match in the period." : "Every match in the selected period.";
+    return `
+      <p>Win rates, goals and team output for the three clubs over the same dates. Friendlies are always excluded; 👑 marks the leader among clubs with ${rv.minMatches}+ matches.</p>
+      <div class="buttons">
+        <button data-rival="common" class="${rv.windowMode === "common" ? "active" : ""}">📏 Same dates</button>
+        <button data-rival="all" class="${rv.windowMode === "all" ? "active" : ""}">🗓️ Whole period</button>
+      </div>
+      <p class="small">${esc(windowNote)}</p>
+      <div class="grid">${rv.clubs.map(card).join("")}</div>
+      <div class="panel"><h3>🔀 Players across clubs</h3>
+        <p class="small">Average match Panda Score per club (already adjusted for position), for players with ${rv.minMatches}+ matches at two or more clubs. Biggest gap first. Different team-mates and opponents play a part too.</p>
+        ${players || '<div class="muted small">Nobody has enough matches at two clubs in this window.</div>'}
+      </div>`;
   }
 
   // ------------------------------------------------------------ evolution
@@ -3238,6 +4625,58 @@ var PandaInsights = (function () {
     </div>`;
   }
 
+  function styleItem(i) {
+    let main = "—";
+    let detail = "";
+    let peer = "";
+    if (i.type === "severity") {
+      if (!i.counts) return `<div class="metric-card provisional"><div class="metric-label">${esc(i.label)}</div><div class="metric-detail">${esc(i.needs)}</div></div>`;
+      return `<div class="metric-card"><div class="metric-label">${esc(i.label)}</div>
+        <div class="severity">${i.counts.map((n, k) => `<span title="Severity ${k + 1}: ${n} flags"><i style="height:${Math.max(4, n / Math.max(...i.counts) * 40).toFixed(0)}px"></i>${k + 1}</span>`).join("")}</div>
+        <div class="metric-detail">${i.total} graded flags in ${i.matches} matches, mildest (1) to worst (5).</div></div>`;
+    }
+    if (i.type === "creative") {
+      main = i.per90 !== null ? num(i.per90, 2) + " /90" : num(i.perMatch, 2) + " /match";
+      detail = i.matches ? `${i.total} in ${i.matches} matches · ${num(i.perMatch, 2)}/match` : "No matches with a complete event log.";
+    } else if (i.type === "count") {
+      if (i.value !== null) {
+        main = num(i.value, 2) + " " + i.unit;
+        detail = `${i.total} total · ${num(i.perMatch, 2)}/match`;
+        if (i.expected !== null && i.expected !== undefined) peer = `Typical for your positions: ${num(i.expected, 2)} ${i.unit}`;
+      } else detail = i.needs;
+    } else if (i.value !== null) {
+      main = num(i.value, 1) + i.unit;
+      detail = `${i.numerator} of ${i.denominator} ${i.denLabel} · ${i.matches} matches`;
+      if (i.expected !== null && i.expected !== undefined) peer = `Typical for your positions: ${num(i.expected, 1)}${i.unit}`;
+    } else detail = i.needs;
+    return `<div class="metric-card ${i.value === null ? "provisional" : ""}">
+      <div class="metric-label">${esc(i.label)} ${i.confidence ? badge(i.confidence) : ""}</div>
+      <div class="metric-value">${esc(main)}</div>
+      ${i.description ? `<div class="metric-detail">${esc(i.description)}</div>` : ""}
+      <div class="metric-detail">${esc(detail)}</div>
+      ${peer ? `<div class="peer">${esc(peer)}</div>` : ""}
+    </div>`;
+  }
+
+  function stylePanel(sections) {
+    return `<details class="panel" id="style"><summary><b>🎨 Playing style</b> <span class="muted small">how you play, not how well</span></summary>
+      <p class="small">Built from existing EA counters only. Shares divide counters from the same source on matches with a complete event log, and "typical" uses the same mix of positions you actually played. Overlapping counters are never added together.</p>
+      ${sections.map(sec => `<h3>${esc(sec.label)}</h3><div class="metric-grid">${sec.items.map(styleItem).join("")}</div>`).join("")}
+    </details>`;
+  }
+
+  function personalBestsPanel(pb) {
+    const rows = pb.singleMatch.filter(r => r.value !== null).map(r => `<div class="form-row">
+      <span>${esc(r.label)}</span>
+      <span><b>${esc(r.display)}</b> <span class="muted small">${esc(dateLabel(r.when))} · ${esc(r.club)} ${esc(r.score || "")} vs ${esc(r.opponent || "?")}${r.detail ? " · " + esc(r.detail) : ""}</span></span>
+    </div>`).join("");
+    const streaks = pb.streaks.filter(x => x.run).map(x => `<span class="chip ${x.run.current ? "good" : ""}" title="${esc(dateLabel(x.run.from))} – ${esc(dateLabel(x.run.to))}">${esc(x.short)}: ${x.run.length}${x.run.current ? " · live" : ""}</span>`).join("");
+    return `<div class="panel"><h3>🏅 Personal bests</h3>
+      ${rows || '<div class="muted small">No personal bests recorded yet.</div>'}
+      ${streaks ? `<div class="chips">${streaks}</div>` : ""}
+    </div>`;
+  }
+
   function renderLab() {
     const l = model.lab;
     if (!l) {
@@ -3245,6 +4684,8 @@ var PandaInsights = (function () {
       return;
     }
     state.player = l.id;
+    const now = new Date();
+    const playerRows = S.filterRows(prepared.rows, I.filtersFor(state, now)).filter(r => String(r.playerId) === l.id);
     const sc = l.score;
     const options = l.players.map(p => `<option value="${esc(p.id)}" ${p.id === l.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
     const list = (items, cls) => items.length ? items.map(x => `<span class="chip ${cls}">${esc(x.label)} · ${num(x.percentile, 0)}th pct</span>`).join("") : '<span class="muted">Not enough data</span>';
@@ -3277,6 +4718,8 @@ var PandaInsights = (function () {
       ${formPanel(l.form)}
       ${explainPanel(l.explanation)}
       <div class="panel"><h3>🎓 Personal coaching</h3>${tips}</div>
+      ${personalBestsPanel(M.personalRecords(prepared, state, now, l.id))}
+      ${stylePanel(M.playingStyle(prepared, playerRows))}
       <div class="panel"><h3>🧬 Passing DNA <span class="badge med">Estimate</span></h3><p class="small">Share and estimated completion by direction over ${p.matches} matches with full event data. EA records the direction of almost every completed pass but not of every failed one, so ${num(p.unrecordedFailed, 0)} failed passes without a direction are shared across directions in proportion to the recorded failures. The raw recorded rate, which reads high, is in brackets.</p>${p.matches ? dna : '<div class="muted small">No matches with full event data.</div>'}</div>
       ${l.categories.map(c => `<div class="panel"><h3>${esc(c.label)}</h3>${c.note ? `<p class="small">${esc(c.note)}</p>` : ""}<div class="metric-grid">${c.metrics.map(labMetric).join("")}</div></div>`).join("")}`;
 
@@ -3296,9 +4739,19 @@ var PandaInsights = (function () {
   }
 
   function advisorPanel(adv) {
-    const usage = adv.usage.length ? `<table class="weights arch"><tr><th>Archetype</th><th>Apps</th><th>Avg score</th></tr>${adv.usage.map(u =>
-      `<tr><td>${archetypeLabel(u)}${u.proven ? ' <span class="chip good">Proven</span>' : ""}</td><td>${u.appearances}</td><td>${u.scoredMatches ? num(u.averageScore, 0) + ` <span class="muted small">(${u.scoredMatches})</span>` : "—"}</td></tr>`).join("")}</table>`
+    const stat = (u, key) => {
+      const x = u.stats.find(st => st.key === key);
+      return x && x.value !== null ? num(x.value, x.unit === "%" ? 0 : 2) + x.unit : "—";
+    };
+    const usage = adv.usage.length ? `<div class="table-wrap"><table class="weights arch"><tr><th>Archetype</th><th>Apps</th><th>Panda Score by role</th><th>G /m</th><th>A /m</th><th>Pass</th><th>Int /m</th><th>Lost /m</th></tr>${adv.usage.map(u =>
+      `<tr><td>${archetypeLabel(u)}${u.proven ? ' <span class="chip good">Proven</span>' : ""}</td><td>${u.appearances}</td>
+        <td>${u.scoreByGroup.map(g => `${esc(g.group)} ${num(g.average, 0)} <span class="muted small">(${g.matches})</span>`).join("<br>") || "—"}</td>
+        <td>${stat(u, "goals")}</td><td>${stat(u, "assists")}</td><td>${stat(u, "passAccuracy")}</td><td>${stat(u, "interceptions")}</td><td>${stat(u, "possessionLost")}</td></tr>`).join("")}</table></div>`
       : '<div class="muted small">No archetype recorded yet.</div>';
+    const observed = [
+      adv.mostUsed ? `<span class="chip">Most used: ${archetypeLabel(adv.mostUsed)} · ${adv.mostUsed.appearances} apps</span>` : "",
+      adv.bestPerforming ? `<span class="chip good">Best observed: ${archetypeLabel(adv.bestPerforming)} · ${num(adv.bestPerforming.average, 0)} as ${esc(S.GROUP_LABELS[adv.bestPerforming.group].toLowerCase())} (${adv.bestPerforming.matches})</span>` : ""
+    ].join("");
     const change = adv.change ? (adv.change.ready
       ? `<div class="note">Switched ${archetypeLabel(adv.change.from)} → ${archetypeLabel(adv.change.to)} on ${esc(dateLabel(adv.change.when))}: ${num(adv.change.before.average, 0)} avg over ${adv.change.before.matches} matches before, ${num(adv.change.after.average, 0)} over ${adv.change.after.matches} after (${signed(adv.change.change, 1)}).</div>`
       : `<div class="muted small">Last switch ${archetypeLabel(adv.change.from)} → ${archetypeLabel(adv.change.to)}: ${esc(adv.change.needs)}.</div>`) : "";
@@ -3313,7 +4766,7 @@ var PandaInsights = (function () {
     return `<details class="advisor"><summary>🧭 Archetype & Build Advisor${adv.status === "ok" ? ` · ${esc(adv.confidence)} confidence` : ""}</summary>
       ${adv.status === "ok" ? `<p class="small">Based on ${adv.scoredInMain} scored ${esc(S.GROUP_LABELS[adv.mainGroup].toLowerCase())} matches, compared with other ${esc(S.GROUP_LABELS[adv.mainGroup].toLowerCase())}s. Confidence: Low under ${I.ADVISOR.medium}, Medium ${I.ADVISOR.medium}–${I.ADVISOR.high - 1}, High ${I.ADVISOR.high}+. "Proven" means ${I.ADVISOR.proven}+ scored matches with that archetype; "Predicted" is a style match from your stats.</p>` : ""}
       ${recs}
-      <div class="muted small">Archetypes used</div>${usage}
+      <div class="muted small">Observed: archetypes used (per match; Panda Score only compared within a role)</div>${observed ? `<div class="chips">${observed}</div>` : ""}${usage}
       ${change}
       <p class="small muted">${esc(adv.note)}</p>
     </details>`;
@@ -3337,10 +4790,110 @@ var PandaInsights = (function () {
         ${p.positives.length || p.negatives.length ? `<div class="key-stats">${p.positives.map(c => keyStat(c, true)).join("")}${p.negatives.map(c => keyStat(c, false)).join("")}</div>` : ""}
         ${advisorPanel(p.advisor)}
       </div>`).join("");
+    const tabs = subtabs([["cards", "🃏 Cards"], ["chemistry", "🤝 Chemistry"], ["archetypes", "🧩 Archetypes"]], state.squadTab, "squadTab");
+    if (state.squadTab !== "cards") {
+      $("squad").innerHTML = `<h2>🃏 Squad & Builds</h2>${tabs}${state.squadTab === "chemistry" ? chemistryView() : archetypesView()}`;
+      return;
+    }
     $("squad").innerHTML = `
-      <h2>🃏 Squad & Builds</h2>
+      <h2>🃏 Squad & Builds</h2>${tabs}
       <p>Cards use match performance. EA reports only the position group (attacker, midfielder, defender) for each match, so comparisons are by group, not exact position. Fewer than 5 matches in a group is tentative. Build attributes, PlayStyles and portraits aren't available from EA.</p>
       <div class="grid cards">${cards || empty("No players for these filters.", "Pick All clubs or a longer period.", "🃏")}</div>`;
+  }
+
+  function nameList(players) {
+    return players.map(x => `<button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button>`).join(" & ");
+  }
+
+  function partnershipCard(a) {
+    return `<div class="award persona">
+      <div class="award-title">${esc(a.title)}</div>
+      <div class="award-player">${a.winner ? nameList(a.players) : "—"}</div>
+      <div class="award-number">${a.value ? esc(a.value) : ""}</div>
+      <div class="award-description">${esc(a.description)}</div>
+      ${a.winner ? statLines(a.stats) : '<div class="muted small">No partnership clears the bar yet.</div>'}
+      ${a.sample ? `<div class="award-footer"><span class="muted">${esc(a.sample)}</span></div>` : ""}
+    </div>`;
+  }
+
+  function shortName(name) {
+    const text = String(name || "");
+    return text.length > 9 ? text.slice(0, 8) + "…" : text;
+  }
+
+  function pairRow(p, value) {
+    return `<div class="form-row"><span>${nameList(p.players)}</span>
+      <span class="muted small">${p.wins}W ${p.draws}D ${p.losses}L · ${num(p.goalsForPerMatch, 1)}–${num(p.goalsAgainstPerMatch, 1)} per match · ${p.matches} together</span>
+      <b>${esc(value)}</b></div>`;
+  }
+
+  function chemistryView() {
+    const ch = M.chemistry(prepared, state, new Date());
+    const t = ch.thresholds;
+    const mp = ch.matrix.players;
+    const color = rate => `hsl(${Math.round(rate * 1.2)}, 55%, ${28 + Math.round(Math.abs(rate - 50) / 10)}%)`;
+    const matrix = mp.length >= 2 ? `<div class="matrix-wrap"><table class="matrix">
+      <tr><th></th>${mp.map(p => `<th scope="col" title="${esc(p.name)}">${esc(shortName(p.name))}</th>`).join("")}</tr>
+      ${mp.map((a, i) => `<tr><th scope="row"><button class="name-link" data-player="${esc(a.id)}">${esc(shortName(a.name))}</button></th>${ch.matrix.cells[i].map((c, j) => {
+        if (!c) return '<td class="self"></td>';
+        const label = `${a.name} + ${mp[j].name}: ${c.shared} matches together${c.winRate === null ? "" : ", " + num(c.winRate, 0) + "% wins"}`;
+        return `<td><button class="cell${c.qualified ? "" : " thin"}${state.pair === c.key ? " picked" : ""}" data-pair="${esc(c.key)}" title="${esc(label)}" aria-label="${esc(label)}" ${c.qualified ? `style="background:${color(c.winRate)}"` : ""}>${c.qualified ? num(c.winRate, 0) + "%" : "·"}<small>${c.shared}</small></button></td>`;
+      }).join("")}</tr>`).join("")}
+    </table></div>` : '<div class="muted small">Needs at least two players with ' + t.minShared + '+ matches in this filter.</div>';
+
+    const picked = state.pair ? ch.pairs.find(p => p.key === state.pair) : null;
+    const pairDetail = picked ? `<div class="note"><b>${nameList(picked.players)}</b> · ${picked.matches} matches together${picked.qualified ? "" : ` (under ${t.minShared}: indicative only)`}<br>
+      ${picked.wins}W ${picked.draws}D ${picked.losses}L (${num(picked.winRate, 0)}% wins) · ${num(picked.goalsForPerMatch, 2)} scored and ${num(picked.goalsAgainstPerMatch, 2)} conceded per match · ${num(picked.involvementsPerMatch, 2)} combined goals + assists per match<br>
+      <span class="muted small">${esc(picked.players[0].name)} without ${esc(picked.players[1].name)}: ${sampleLine(picked.aWithout, t.minWithout)} · ${esc(picked.players[1].name)} without ${esc(picked.players[0].name)}: ${sampleLine(picked.bWithout, t.minWithout)}</span></div>` : "";
+
+    const q = ch.qualifiedPairs;
+    const best = q.slice(0, 5).map(p => pairRow(p, num(p.winRate, 0) + "%")).join("");
+    const worst = q.length > 5 ? q.slice(-3).reverse().map(p => pairRow(p, num(p.winRate, 0) + "%")).join("") : "";
+    const attack = ch.attacking.map(p => pairRow(p, num(p.involvementsPerMatch, 2) + " G+A")).join("");
+    const ww = ch.withWithout.filter(x => x.ready).map(x => `<div class="form-row"><button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button>
+      <span class="muted small">with: ${recordLine(x.with)} over ${x.with.matches} · without: ${recordLine(x.without)} over ${x.without.matches}</span>
+      ${trendChip({ direction: x.diff > 0 ? "up" : x.diff < 0 ? "down" : "steady", good: x.diff > 0 ? true : x.diff < 0 ? false : null }, x.diff, 0, " pts")}</div>`).join("");
+    const lineups = ch.lineups.map(l => `<div class="form-row"><span>${nameList(l.players)}</span><span class="muted small">${l.wins}W ${l.draws}D ${l.losses}L · ${l.matches} matches</span><b>${num(l.winRate, 0)}%</b></div>`).join("");
+    const combos = ch.combos.map(c => `<div class="form-row"><span>${c.players.map(x => `<button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button> <span class="chip grp ${esc(x.group)}">${esc(x.group)}</span>`).join(" + ")}</span><span class="muted small">${c.matches} matches</span><b>${num(c.winRate, 0)}%</b></div>`).join("");
+
+    return `
+      <p>Who wins together? Built from shared match ids: two players count as a partnership in every match they both played for the same club. Squad win rate in this filter: <b>${num(ch.overall.winRate, 0)}%</b> over ${ch.overall.matches} matches.</p>
+      <div class="award-grid">${ch.awards.map(partnershipCard).join("")}</div>
+      <div class="panel"><h3>🧪 Chemistry matrix</h3>
+        <p class="small">Win rate when both played; the small number is matches together. Pairs under ${t.minShared} shared matches are greyed out. Tap a cell for the details.</p>
+        ${matrix}${pairDetail}
+      </div>
+      <div class="grid two">
+        <div class="panel"><h3>🤜🤛 Best partnerships</h3>${best || `<div class="muted small">No pair has ${t.minShared}+ matches together yet.</div>`}</div>
+        <div class="panel"><h3>💔 Struggling partnerships</h3>${worst || '<div class="muted small">Not enough pairs to name the worst yet.</div>'}</div>
+      </div>
+      <div class="grid two">
+        <div class="panel"><h3>⚡ Attacking partnerships</h3><p class="small">Combined goals + assists per match together. EA does not say who assisted whom.</p>${attack || '<div class="muted small">—</div>'}</div>
+        <div class="panel"><h3>⚖️ With and without</h3><p class="small">Club results in matches each player played against matches the same clubs played without them (${t.minShared}+ with, ${t.minWithout}+ without).</p>${ww || '<div class="muted small">Nobody has enough matches both ways yet.</div>'}</div>
+      </div>
+      <div class="grid two">
+        <div class="panel"><h3>🌈 Most successful lineups</h3><p class="small">Exact groups of ${t.minLineupSize}+ squad players, ${t.minLineup}+ matches.</p>${lineups || '<div class="muted small">No lineup has repeated enough yet.</div>'}</div>
+        <div class="panel"><h3>🧭 Positional pairings</h3><p class="small">Pairs in specific position groups, ${t.minCombo}+ matches.</p>${combos || '<div class="muted small">No positional pairing has repeated enough yet.</div>'}</div>
+      </div>
+      <p class="small muted">${esc(ch.note)}</p>`;
+  }
+
+  function archetypesView() {
+    const sa = M.squadArchetypes(prepared, state, new Date());
+    const rows = sa.popularity.map(u => `<tr>
+      <td>${archetypeLabel(u)}</td><td>${u.appearances} <span class="muted small">(${num(u.share, 0)}%)</span></td>
+      <td>${u.players.map(x => `<button class="name-link small" data-player="${esc(x.id)}">${esc(x.name)}</button> <span class="muted small">${x.appearances}</span>`).join(", ")}</td>
+      <td>${u.scoreByGroup.map(g => `${esc(g.group)} ${num(g.average, 0)} <span class="muted small">(${g.matches})</span>`).join("<br>") || "—"}</td></tr>`).join("");
+    const gaps = sa.gaps.map(g => `<div class="note"><b>${esc(S.GROUP_LABELS[g.group])}s</b> <span class="muted small">· ${g.appearances} appearances</span><br>
+      Used: ${g.used.map(u => `${archetypeLabel(u)} <span class="muted small">${u.appearances}</span>`).join(", ") || "—"}<br>
+      ${g.untried.length ? `Never tried: ${g.untried.map(u => `${archetypeLabel(u)} <span class="muted small">(${esc(u.focus)})</span>`).join(", ")}` : "Every archetype for this role has been tried."}
+      ${g.reliance ? `<br>⚠️ ${num(g.reliance.share, 0)}% of ${esc(S.GROUP_LABELS[g.group].toLowerCase())} appearances use ${archetypeLabel(g.reliance)}: one injury from a crisis.` : ""}</div>`).join("");
+    return `
+      <p>Observed archetype usage across the squad. Each player's own breakdown and build recommendations are on their card under 🧭 Archetype & Build Advisor.</p>
+      <div class="panel"><h3>📊 Popularity</h3><div class="table-wrap"><table class="weights arch"><tr><th>Archetype</th><th>Apps</th><th>Who</th><th>Panda Score by role</th></tr>${rows}</table></div>
+        ${rows ? "" : '<div class="muted small">No archetypes recorded in this filter.</div>'}</div>
+      <div class="panel"><h3>🕳️ Playing-style gaps</h3><p class="small">For each role the squad plays a lot (15%+ of appearances): which archetypes are used, which nobody has tried, and any over-reliance. "Never tried" is observed from match data; whether a player owns or could build one is not in EA's data.</p>${gaps || '<div class="muted small">Not enough appearances to judge.</div>'}</div>
+      <p class="small muted">${esc(sa.note)}</p>`;
   }
 
   // --------------------------------------------------------------- awards
@@ -3352,7 +4905,41 @@ var PandaInsights = (function () {
     return [club, period, group].join(" · ");
   }
 
+  function recordsView() {
+    const r = M.records(prepared, state, new Date());
+    const card = x => `<div class="record-card">
+      <div class="muted small">${esc(x.label)}</div>
+      <div class="record-value">${x.value === null ? "—" : esc(x.display)}</div>
+      ${x.value === null ? '<div class="muted small">No holder yet</div>' : `
+        <div><button class="name-link" data-player="${esc(x.id)}">${esc(x.name)}</button> <span class="chip grp ${esc(x.group || "")}">${esc(x.group || "?")}</span></div>
+        <div class="muted small">${esc(dateLabel(x.when))} · ${esc(x.club)} ${esc(x.score || "")} vs ${esc(x.opponent || "?")}${x.detail ? " · " + esc(x.detail) : ""}</div>`}
+    </div>`;
+    const run = x => x ? `${x.length} matches <span class="muted small">${esc(dateLabel(x.from))} – ${esc(dateLabel(x.to))}</span>${x.current ? ' <span class="chip good">Live</span>' : ""}` : '<span class="muted">—</span>';
+    const streak = x => `<div class="record-card">
+      <div class="muted small">${esc(x.label)}</div>
+      <div>${x.player ? `<button class="name-link" data-player="${esc(x.player.id)}">${esc(x.player.name)}</button> · ${run(x.player)}` : '<span class="muted">No player streak yet</span>'}</div>
+      ${x.club !== null ? `<div class="small">🏟️ Club: ${x.club ? esc(x.club.club) + " · " + run(x.club) : '<span class="muted">—</span>'}</div>` : ""}
+    </div>`;
+    return `
+      <p>Squad-wide records: the first player to reach the best value keeps it until someone beats it. New records and personal bests are flagged in the Panda Den matchday report; each player's own bests are in the Panda Lab.</p>
+      <h3>🏅 Single-match records</h3>
+      <div class="record-grid">${r.singleMatch.map(card).join("")}</div>
+      <h3>🔥 Streaks</h3>
+      <div class="record-grid">${r.streaks.map(streak).join("")}</div>
+      <p class="small muted">Streaks are consecutive appearances, oldest first, across every club in the filter; club streaks are consecutive club matches. Pass accuracy needs ${r.minPassAttempts}+ attempts. Event-based records (forward passes, interceptions, aerials, cards) only use matches with a complete event log.</p>`;
+  }
+
+  function scopeButtons(active) {
+    const button = (key, label, disabled) => `<button data-scope="${key}" class="${active === key ? "active" : ""}" ${disabled ? "disabled" : ""}>${label}</button>`;
+    return `<div class="buttons">${button("week", "🎋 Weekly Bamboo", !model.overview.bamboo.week)}${button("period", "📅 Selected period")}${button("records", "🏅 Records")}</div>`;
+  }
+
   function renderAwards() {
+    if (state.awardsScope === "records") {
+      $("awards").innerHTML = `<h2>🌟 Awards</h2>${scopeButtons("records")}${recordsView()}`;
+      bindScopes();
+      return;
+    }
     const week = model.overview.bamboo;
     const useWeek = state.awardsScope === "week" && !!week.week;
     const set = useWeek ? week.awards : model.awards;
@@ -3368,10 +4955,7 @@ var PandaInsights = (function () {
     const improvedNote = set.comparesPrevious ? "" : " Most Improved and Biggest Decline need a week, month or last-28-days period to compare with.";
     $("awards").innerHTML = `
       <h2>🌟 Awards</h2>
-      <div class="buttons">
-        <button data-scope="week" class="${useWeek ? "active" : ""}" ${week.week ? "" : "disabled"}>🎋 Weekly Bamboo</button>
-        <button data-scope="period" class="${useWeek ? "" : "active"}">📅 Selected period</button>
-      </div>
+      ${scopeButtons(useWeek ? "week" : "period")}
       ${noWeek}
       <p>${esc(scopeLabel)} · ${set.eligible} eligible players. Awards compare players with others in the same positions where it matters.${improvedNote}</p>
       <h3>🏛️ Hall of Pandas</h3>
@@ -3379,8 +4963,14 @@ var PandaInsights = (function () {
       <h3>💀 Wall of Shame</h3>
       <div class="award-grid">${set.shame.map(awardCard).join("")}</div>
       <h3>🎭 Panda Personalities</h3>
-      <p class="small">Just for fun, but measured: each one compares a player's rate with what a typical player produces in the same positions (1.0× = typical), needs ${persona.minMatches}+ matches and a clear margin. Players keep up to three badges on their profile.</p>
-      <div class="award-grid">${persona.awards.map(awardCard).join("")}</div>`;
+      <p class="small">Just for fun, never part of the Panda Score. Most compare a player's rate with what a typical player produces in the same positions (1.0× = typical) and need ${persona.minMatches}+ matches and a clear margin. Rare moments (red cards, penalties conceded, weak-foot, first-time and off-the-post goals, through-ball assists) go to whoever did it most. Nobody wins on zero. Players keep up to three badges on their profile.</p>
+      <div class="award-grid">${persona.awards.map(awardCard).join("")}</div>
+      <div class="panel bamboo-strip"><span>🤝 <b>Partnership awards</b> <span class="muted small">Dynamic Duo, Dream Team, Divorce Pending, Better Together and The Carry live next to the chemistry matrix.</span></span>
+        <button class="link" data-goto="squad" data-goto-tab="chemistry">Open Chemistry →</button></div>`;
+    bindScopes();
+  }
+
+  function bindScopes() {
     document.querySelectorAll("[data-scope]").forEach(b => {
       b.onclick = () => { state.awardsScope = b.dataset.scope; render(); };
     });
@@ -3410,15 +5000,55 @@ var PandaInsights = (function () {
       b.onclick = () => {
         state.view = b.dataset.goto;
         if (b.dataset.gotoScope) state.awardsScope = b.dataset.gotoScope;
+        if (b.dataset.gotoTab) state.squadTab = b.dataset.gotoTab;
         render();
         window.scrollTo({ top: 0 });
       };
     });
+    document.querySelectorAll("[data-subtab]").forEach(b => {
+      b.onclick = () => {
+        const [key, value] = b.dataset.subtab.split(":");
+        if (["rankTab", "squadTab"].includes(key)) state[key] = value;
+        render();
+      };
+    });
+    document.querySelectorAll("[data-session]").forEach(b => {
+      b.onclick = () => { if (b.dataset.session) { state.session = b.dataset.session; render(); } };
+    });
+    if ($("sessionPick")) $("sessionPick").onchange = ev => { state.session = ev.target.value; render(); };
+    document.querySelectorAll("[data-pair]").forEach(b => {
+      b.onclick = () => { state.pair = state.pair === b.dataset.pair ? null : b.dataset.pair; render(); };
+    });
+    document.querySelectorAll("[data-rival]").forEach(b => {
+      b.onclick = () => { state.rivalWindow = b.dataset.rival; render(); };
+    });
+    if ($("copyShare")) $("copyShare").onclick = copyShare;
     $("updated").textContent = loadedAt ? "Data loaded " + dateLabel(loadedAt, true) : "";
     if (state.scrollTo && $(state.scrollTo)) {
       $(state.scrollTo).scrollIntoView({ behavior: "smooth", block: "start" });
     }
     state.scrollTo = null;
+  }
+
+  // The Apps Script sandbox can block the async clipboard API, so fall back to
+  // selecting the visible text and execCommand, then to asking for a long-press.
+  function copyShare() {
+    const box = $("shareText");
+    const status = $("copyStatus");
+    const done = ok => { status.textContent = ok ? "Copied. Paste it in the group chat." : "Select the message below and copy it."; };
+    const fallback = () => {
+      box.closest("details").open = true;
+      box.focus();
+      box.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      done(ok);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(box.value).then(() => done(true), fallback);
+    } else {
+      fallback();
+    }
   }
 
   function load() {

@@ -35,7 +35,7 @@ test("only allowlisted Apps Script functions are callable from the client", () =
 
 test("browser-only view code is never a server file", () => {
   const files = fs.readdirSync(APPS_SCRIPT);
-  assert.ok(!files.includes("Insights.js") && !files.includes("App.js"),
+  assert.ok(!files.includes("Insights.js") && !files.includes("Matchday.js") && !files.includes("App.js"),
     "client code in apps-script/ would be loaded on every doPost and widen the callable surface");
 });
 

@@ -284,7 +284,7 @@ test("score explanation compares with the teammates ranked either side", () => {
 
 test("personalities need a sample, a clear margin and label experimental data", () => {
   const all = model41.awards.personalities;
-  assert.equal(all.awards.length, 12);
+  assert.equal(all.awards.length, I.PERSONALITIES.length);
   all.awards.forEach(a => {
     assert.equal(a.kind, "personality");
     assert.ok(a.description.length > 10);
@@ -292,8 +292,13 @@ test("personalities need a sample, a clear margin and label experimental data", 
     const usesExperimental = def.components.some(c => S.getMetric(c.key).confidence === "experimental");
     assert.equal(a.experimental, usesExperimental, a.key);
     if (!a.winner) return;
-    assert.ok(a.index >= 1.25, a.key);
-    assert.ok(a.stats.length > 0 && a.stats.every(s => /typical/.test(s.text)), a.key);
+    assert.ok(a.quip.includes(a.winner.name), a.key + " quip names the winner");
+    if (def.mode === "total") {
+      assert.ok(a.index >= def.minTotal, a.key);
+    } else {
+      assert.ok(a.index >= 1.25, a.key);
+      assert.ok(a.stats.length > 0 && a.stats.every(s => /typical/.test(s.text)), a.key);
+    }
     const winnerRows = prepared.rows.filter(r => String(r.playerId) === a.winner.id && S.isAppearance(r));
     assert.ok(winnerRows.length >= 3, a.key + " sample");
     if (def.groups) assert.ok(winnerRows.some(r => def.groups.includes(S.positionGroup(r))), a.key + " position");
@@ -355,7 +360,7 @@ test("selected-period awards follow the club, period and position filters", () =
 test("Weekly Bamboo is the noticeboard week and follows club and position", () => {
   const bamboo = model41.overview.bamboo;
   assert.ok(bamboo.awards.hall.some(a => a.key === "mostImproved"));
-  assert.equal(bamboo.personalities.awards.length, 12);
+  assert.equal(bamboo.personalities.awards.length, I.PERSONALITIES.length);
   assert.equal(bamboo.awards.hall.find(a => a.key === "pandaOfWeek").title, "🐼 Panda of the Week");
 
   const funny = model41.overview.clubhouse.funny.map(a => a.key + ":" + a.winner.id);

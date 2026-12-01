@@ -208,6 +208,53 @@
     .mini-award.persona { border-color: var(--gold); }
     .clubhouse { border-color: var(--gold); }
 
+    /* V5 matchday, chemistry, records */
+    .matchday { background: linear-gradient(150deg, #23502f, #14251d 65%); border-color: var(--gold); }
+    .matchday h2 { margin: 8px 0 6px; }
+    .matchday h3 { margin: 16px 0 8px; }
+    .session-nav { display: grid; grid-template-columns: 44px 1fr 44px; gap: 8px; margin: 10px 0 4px; }
+    .scoreline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 10px 0 14px; text-align: center; }
+    .scoreline span { background: rgba(0,0,0,.22); border-radius: 12px; padding: 8px 4px; font-size: 11px; color: var(--muted); }
+    .scoreline b { display: block; font-size: 20px; color: var(--text); }
+    .award-quip { font-size: 13px; color: var(--text); font-style: italic; line-height: 1.45; }
+    .award-grid.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+    .award.mini { padding: 11px; gap: 4px; }
+    .award.mini .award-title { font-size: 13px; }
+    .award.mini .award-player .name-link { font-size: 17px; }
+    .award.mini .award-quip { font-size: 12px; }
+    @media (max-width: 380px) { .award-grid.compact, .record-grid { grid-template-columns: 1fr; } }
+    .standouts { margin-bottom: 10px; }
+    .standout { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .standout:last-child { border-bottom: 0; }
+    .score-pill { min-width: 38px; text-align: center; border-radius: 9px; padding: 4px 6px; font-size: 16px; }
+    .score-pill.hi { background: var(--green2); color: #0b1a12; }
+    .score-pill.lo { background: var(--red); color: #2a0f0a; }
+    .record-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .share { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 4px; }
+    .share details { flex: 1 1 100%; }
+    .share textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font: 13px/1.45 ui-monospace, Menlo, monospace; resize: vertical; }
+    .bamboo-strip { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; background: linear-gradient(135deg, #1f4a2f, #14251d); }
+    .subtabs { margin-top: 0; }
+    .win-rate { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; margin: 6px 0; font-weight: 800; }
+    table.compare th { width: 34%; font-weight: 600; }
+    .rival.thin { opacity: .8; border-style: dashed; }
+    .table-wrap, .matrix-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table.matrix { border-collapse: separate; border-spacing: 3px; font-size: 12px; }
+    table.matrix th { color: var(--muted); font-weight: 600; padding: 2px 4px; white-space: nowrap; }
+    table.matrix th[scope="row"] { text-align: left; position: sticky; left: 0; background: var(--surface); }
+    table.matrix .name-link { font-size: 12px; }
+    table.matrix td.self { background: rgba(255,255,255,.04); border-radius: 8px; }
+    .cell { width: 52px; height: 44px; padding: 2px; border-radius: 8px; font-weight: 800; font-size: 13px; color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+    .cell small { font-weight: 400; font-size: 10px; color: rgba(240,248,241,.75); }
+    .cell.thin { background: var(--surface2); color: var(--muted); }
+    .cell.picked { outline: 2px solid var(--gold); }
+    .record-grid { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 16px; }
+    .record-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+    .record-value { font-size: 22px; font-weight: 900; color: var(--gold); }
+    .severity { display: flex; gap: 6px; align-items: flex-end; height: 58px; }
+    .severity span { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); }
+    .severity i { display: block; width: 18px; border-radius: 4px 4px 0 0; background: linear-gradient(0deg, var(--gold), var(--red)); }
+
     @media (min-width: 700px) {
       nav { justify-content: center; flex-wrap: wrap; }
       .filter-bar .filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -225,13 +272,16 @@
       .mini-awards { grid-template-columns: repeat(3, 1fr); }
       .rank-row { grid-template-columns: 40px minmax(160px, 1fr) minmax(140px, 220px) 60px; grid-template-areas: "n name bar value"; }
       .award-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); grid-auto-rows: 1fr; }
+      .award-grid.compact { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+      .record-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+      .session-nav { max-width: 460px; }
     }
   </style>
 </head>
 <body>
   <header>
     <div class="container">
-      <div class="eyebrow">PANDAMETRICS V4.1 · THE FOOTBALL CLUBHOUSE</div>
+      <div class="eyebrow">PANDAMETRICS V5 · THE FOOTBALL CLUBHOUSE</div>
       <div class="header-row">
         <h1>🐼 The Panda Den</h1>
         <div>

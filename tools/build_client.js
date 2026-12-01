@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds apps-script/ClientLib.html: the browser bundle included by Index.html.
-// Stats.js is shared with the server; Insights.js and App.js are browser-only
+// Stats.js is shared with the server; Insights.js, Matchday.js and App.js are browser-only
 // and never exist as server files.
 //
 // Usage: node tools/build_client.js [--check]
@@ -9,7 +9,7 @@ const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..");
-const SOURCES = ["apps-script/Stats.js", "client/Insights.js", "client/App.js"];
+const SOURCES = ["apps-script/Stats.js", "client/Insights.js", "client/Matchday.js", "client/App.js"];
 const OUT = path.join(ROOT, "apps-script", "ClientLib.html");
 
 function render() {

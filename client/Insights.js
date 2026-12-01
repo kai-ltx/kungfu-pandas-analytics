@@ -173,9 +173,11 @@ var PandaInsights = (function () {
     });
 
     const official = rows.filter(r => r.matchType === "leagueMatch" || r.matchType === "playoffMatch");
+    const matches = (data.matches || []).filter(m => m.matchType !== "friendlyMatch");
     return {
       clubs: data.clubs || {},
-      matches: (data.matches || []).filter(m => m.matchType !== "friendlyMatch"),
+      matches,
+      matchIndex: new Map(matches.map(m => [m.clubId + "|" + m.matchId, m])),
       rows: official,
       duplicatesDropped: deduped.dropped,
       benchmarks: S.buildBenchmarks(official),
@@ -439,10 +441,10 @@ var PandaInsights = (function () {
       { key: "pandaOfWeek", title: topTitle || (previousTable ? "🐼 Panda of the Week" : "🐼 Panda of All Time"), description: "Highest position-adjusted Panda Score.",
         valueOf: p => p.score, format: v => fmt(v, 0), detail: p => [matchesLine(p)] },
       { key: "goldenBoot", title: "👟 Golden Boot", description: "Most goals.",
-        valueOf: totalOf("goals"), format: v => String(v),
+        valueOf: totalOf("goals"), format: v => String(v), positiveOnly: true,
         detail: p => [S.aggregate(p.rows, "goals").total + " goals in " + p.appearances + " matches"] },
       { key: "assistKing", title: "🎁 Assist King", description: "Most assists.",
-        valueOf: totalOf("assists"), format: v => String(v),
+        valueOf: totalOf("assists"), format: v => String(v), positiveOnly: true,
         detail: p => [S.aggregate(p.rows, "assists").total + " assists in " + p.appearances + " matches"] },
       { key: "forwardThinker", title: "🚀 Forward Thinker", description: "Most completed forward passes per 90 as a midfielder or defender.",
         valueOf: rateOf("forwardPassesCompleted", ["MID", "DEF"]), format: v => fmt(v, 1) + " /90",
@@ -509,54 +511,118 @@ var PandaInsights = (function () {
 
   // ---------------------------------------------------- personalities
 
-  // Fun, but measured: every component is the player's rate divided by what a
-  // typical player produces in the same mix of position groups (1.0 =
-  // typical). Rare events are floored so one card cannot dominate, and every
-  // personality needs a minimum sample and a clear margin over typical.
+  // Fun, but measured. Rate personalities compare the player's rate with what
+  // a typical player produces in the same mix of position groups (1.0 =
+  // typical); rare events are floored so one card cannot dominate, and the
+  // winner needs a clear margin. Count personalities ("total") are for rare,
+  // funny events where any occurrence is the story: most occurrences wins.
+  // Nobody wins on zero, and none of this feeds the Panda Score.
   const PERSONALITY_MIN_INDEX = 1.25;
   const BADGE_MIN_INDEX = 1.5;
   const INDEX_CAP = 5;
 
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+  const perLine = c => unitValue(c.value, c.unit) + " vs " + unitValue(c.expected, c.unit) + " typical";
+
   const PERSONALITIES = [
     { key: "livesOffside", title: "🚩 Lives Offside",
       description: "Treats the last defender as a rough suggestion. Most times caught offside.",
-      components: [{ key: "expPlayerOffside" }], minTotal: 2 },
+      components: [{ key: "expPlayerOffside" }], minTotal: 2,
+      quip: (n, c) => n + " was flagged offside " + plural(c.expPlayerOffside.total, "time") + " in " + c.expPlayerOffside.matches + " matches. The linesman's arm needs physio." },
     { key: "otherTeam", title: "🤝 Plays for the Other Team",
       description: "So generous in their own third that the opposition should send a thank-you card.",
-      components: [{ key: "defensiveThirdLosses", weight: 2 }, { key: "expBadPass" }], minTotal: 3 },
+      components: [{ key: "defensiveThirdLosses", weight: 2 }, { key: "expBadPass" }], minTotal: 3,
+      quip: (n, c) => n + [c.defensiveThirdLosses && " gave it away " + plural(c.defensiveThirdLosses.total, "time") + " in their own third (" + perLine(c.defensiveThirdLosses) + ")",
+        c.expBadPass && c.expBadPass.total && " played " + plural(c.expBadPass.total, "hospital pass", "hospital passes")].filter(Boolean).join(" and") + ". The opposition send their regards." },
     { key: "passionate", title: "🔥 Most Passionate",
-      description: "All heart, no brakes: sliding in, showing off and collecting cards.",
-      components: [{ key: "slidingTackles" }, { key: "skillMoveBeats" }, { key: "yellowCards", floor: 0.3 }], minTotal: 3 },
+      description: "All heart, no brakes: skill moves, sliding tackles and cards.",
+      components: [{ key: "slidingTackles" }, { key: "skillMoveBeats" }, { key: "yellowCards", floor: 0.3 }, { key: "redCards", floor: 0.3 }],
+      minTotal: 3,
+      quip: (n, c) => n + ": " + [c.slidingTackles && plural(c.slidingTackles.total, "sliding tackle"), c.skillMoveBeats && plural(c.skillMoveBeats.total, "skill-move beat"),
+        plural((c.yellowCards ? c.yellowCards.total : 0) + (c.redCards ? c.redCards.total : 0), "card")].filter(Boolean).join(", ") + ". Heart on sleeve, studs up." },
     { key: "skillMerchant", title: "🎮 Skill Merchant",
       description: "Has watched every skills compilation on YouTube. Twice.",
       components: [{ key: "skillMoveBeats", weight: 2 }, { key: "playersBeaten" }], minTotal: 3,
-      note: "EA records successful skill-move beats only, not attempts." },
+      note: "EA records successful skill-move beats only, not attempts.",
+      quip: (n, c) => n + " beat " + plural(c.skillMoveBeats ? c.skillMoveBeats.total : 0, "player") + " with a skill move" + (c.playersBeaten ? " (" + c.playersBeaten.total + " beaten in all)" : "") + ". Somewhere a compilation is being edited." },
     { key: "crabFC", title: "🦀 Crab FC",
       description: "Sideways, backwards, anything but forwards.",
-      components: [{ key: "backwardPassShare" }] },
+      components: [{ key: "backwardPassShare" }],
+      quip: (n, c) => fmt(c.backwardPassShare.value, 0) + "% of " + n + "'s passes went backwards (typical " + fmt(c.backwardPassShare.expected, 0) + "%). Forward is also a direction." },
     { key: "shootDonkey", title: "🫣 Shoot, You Donkey!",
       description: "EA was screaming 'shoot!' and they passed anyway.",
-      components: [{ key: "expShouldHaveShot" }], minTotal: 2 },
+      components: [{ key: "expShouldHaveShot" }], minTotal: 2,
+      quip: (n, c) => "EA told " + n + " to shoot " + plural(c.expShouldHaveShot.total, "time") + ". " + n + " had other ideas." },
     { key: "butterfingers", title: "🧈 Butterfingers",
       description: "The ball is slippery and so are they.",
-      components: [{ key: "possessionLost" }] },
+      components: [{ key: "possessionLost" }],
+      quip: (n, c) => n + " lost the ball " + perLine(c.possessionLost) + ". Velcro boots are on order." },
     { key: "brexitDefender", title: "🧱 Brexit Defender",
-      description: "Nothing gets in. Heads everything, blocks everything.",
-      components: [{ key: "aerialDuelsWonDefending" }, { key: "crossesBlocked" }], groups: ["DEF", "MID"], minTotal: 3,
-      note: "EA does not record clearances, so this uses defensive aerials won and crosses blocked as a defender or midfielder." },
+      description: "Nothing gets in. Heads everything that moves.",
+      components: [{ key: "aerialDuelsWonDefending" }], groups: ["DEF", "MID"], minTotal: 3,
+      note: "EA does not record clearances or lost aerials, so this counts defensive aerials won as a defender or midfielder.",
+      quip: (n, c) => n + " won " + plural(c.aerialDuelsWonDefending.total, "defensive header") + " in " + c.aerialDuelsWonDefending.matches + " matches (" + perLine(c.aerialDuelsWonDefending) + ")." },
+    { key: "parkTheBus", title: "🚌 Park the Bus",
+      description: "Crosses go in; crosses come back out.",
+      components: [{ key: "crossesBlocked" }], groups: ["DEF", "MID"], minTotal: 3,
+      quip: (n, c) => n + " blocked " + plural(c.crossesBlocked.total, "cross", "crosses") + " (" + perLine(c.crossesBlocked) + "). Wingers have filed a complaint." },
     { key: "walkingYellow", title: "🟨 Walking Yellow Card",
       description: "The referee knows them by first name.",
-      components: [{ key: "foulsConceded" }, { key: "yellowCards", floor: 0.3 }, { key: "redCards", floor: 0.3 },
-                   { key: "dangerousTackles", floor: 0.3 }], minTotal: 3 },
+      components: [{ key: "foulsConceded" }, { key: "yellowCards", floor: 0.3 }, { key: "dangerousTackles", floor: 0.3 }], minTotal: 3,
+      quip: (n, c) => [c.foulsConceded && plural(c.foulsConceded.total, "foul"), c.yellowCards && plural(c.yellowCards.total, "yellow"),
+        c.dangerousTackles && plural(c.dangerousTackles.total, "dangerous tackle")].filter(Boolean).join(", ") + " from " + n + ". The referee has them on speed dial." },
+    { key: "earlyShower", title: "🚿 Early Shower", mode: "total", unit: ["red card", "red cards"],
+      description: "First one in the bath. Most red cards.",
+      components: [{ key: "redCards" }], minTotal: 1,
+      quip: (n, c) => n + " has seen red " + plural(c.redCards.total, "time") + ". The hot water was still running." },
+    { key: "christmasEarly", title: "🎄 Christmas Came Early", mode: "total", unit: ["penalty conceded", "penalties conceded"],
+      description: "Gifts penalties to the opposition. Most penalties conceded.",
+      components: [{ key: "penaltiesConceded" }], minTotal: 1,
+      quip: (n, c) => n + " gave away " + plural(c.penaltiesConceded.total, "penalty", "penalties") + ". Ho ho ho." },
+    { key: "neymar", title: "🎭 The Neymar Experience",
+      description: "Goes down if you look at them. Most fouls won for their positions.",
+      components: [{ key: "foulsWon" }], minTotal: 3,
+      quip: (n, c) => n + " was fouled " + plural(c.foulsWon.total, "time") + " in " + c.foulsWon.matches + " matches (" + perLine(c.foulsWon) + "). The rolling is world class." },
+    { key: "wrongFoot", title: "🦶 Wrong Foot, Right Result", mode: "total", unit: ["weak-foot goal", "weak-foot goals"],
+      description: "Most goals with the weaker foot.",
+      components: [{ key: "goalsWeakFoot" }], minTotal: 2,
+      quip: (n, c) => plural(c.goalsWeakFoot.total, "goal") + " off " + n + "'s weaker foot. Which one is the weak one again?" },
+    { key: "oneTouch", title: "⚡ One Touch Wonder", mode: "total", unit: ["first-time goal", "first-time goals"],
+      description: "Most goals hit first time.",
+      components: [{ key: "goalsFirstTime" }], minTotal: 2,
+      quip: (n, c) => n + " scored " + plural(c.goalsFirstTime.total, "first-time goal") + ". Why take a touch when you don't have to?" },
+    { key: "woodwork", title: "🪵 Woodwork Merchant", mode: "total", unit: ["goal off the post", "goals off the post"],
+      description: "Most goals that went in off the post.",
+      components: [{ key: "goalsOffPost" }], minTotal: 1,
+      quip: (n, c) => plural(c.goalsOffPost.total, "goal") + " from " + n + " went in off the post. Aim is overrated." },
+    { key: "silentAssassin", title: "🗡️ The Silent Assassin",
+      description: "The pass before the assist. Nobody notices, everybody benefits.",
+      components: [{ key: "secondAssists" }], minTotal: 2,
+      quip: (n, c) => n + " played the pass before the assist " + plural(c.secondAssists.total, "time") + " (" + perLine(c.secondAssists) + "). No credit, no complaints." },
+    { key: "threadNeedle", title: "🪡 Thread the Needle", mode: "total", unit: ["through-ball assist", "through-ball assists"],
+      description: "Most assists from through balls.",
+      components: [{ key: "throughBallAssists" }], minTotal: 2,
+      quip: (n, c) => n + " set up " + plural(c.throughBallAssists.total, "goal") + " with a through ball. Surgical." },
+    { key: "longRange", title: "🚀 Long-Range Merchant",
+      description: "Shoots from anywhere. Highest share of shots from outside the box for their positions.",
+      components: [{ key: "longRangeShare" }],
+      quip: (n, c) => fmt(c.longRangeShare.value, 0) + "% of " + n + "'s shots came from outside the box (" + c.longRangeShare.numerator + " of " + c.longRangeShare.denominator + "; typical " + fmt(c.longRangeShare.expected, 0) + "%). The six-yard box is for cowards." },
+    { key: "boxPredator", title: "🦈 Box Predator",
+      description: "Lives where the goals are. Highest share of shots from inside the box for their positions.",
+      components: [{ key: "longRangeShare", direction: "low" }],
+      quip: (n, c) => fmt(100 - c.longRangeShare.value, 0) + "% of " + n + "'s shots came from inside the box (" + (c.longRangeShare.denominator - c.longRangeShare.numerator) + " of " + c.longRangeShare.denominator + "; typical " + fmt(100 - c.longRangeShare.expected, 0) + "%)." },
     { key: "mainCharacter", title: "🧠 Main Character Syndrome",
       description: "Why pass when you can take on four players and lose it to the fifth?",
-      components: [{ key: "dribblesCompleted" }, { key: "possessionLost" }], mode: "both" },
+      components: [{ key: "dribblesCompleted" }, { key: "possessionLost" }], mode: "both",
+      quip: (n, c) => n + " completed " + plural(c.dribblesCompleted.total, "dribble") + " and lost the ball " + plural(c.possessionLost.total, "time") + ". The camera loves them." },
     { key: "stormtrooper", title: "🥅 Stormtrooper",
       description: "Shoots a lot, hits very little.",
-      components: [{ key: "shotAccuracy", direction: "low", minAttempts: 8 }] },
+      components: [{ key: "shotAccuracy", direction: "low", minAttempts: 8 }],
+      quip: (n, c) => n + " hit the target with " + c.shotAccuracy.numerator + " of " + c.shotAccuracy.denominator + " shots (" + fmt(c.shotAccuracy.value, 0) + "%, typical " + fmt(c.shotAccuracy.expected, 0) + "%). The corner flag is in danger." },
     { key: "chaosMerchant", title: "🎢 Chaos Merchant",
       description: "Scores, assists, gives it away, repeat. Never boring.",
-      components: [{ key: "goalInvolvements", floor: 0.3 }, { key: "possessionLost" }], mode: "both" }
+      components: [{ key: "goalInvolvements", floor: 0.3 }, { key: "possessionLost" }], mode: "both",
+      quip: (n, c) => n + ": " + plural(c.goalInvolvements.total, "goal involvement") + " and " + plural(c.possessionLost.total, "giveaway") + ". Bring popcorn." }
   ];
 
   function componentIndex(rows, allRows, comp, minMatches) {
@@ -581,6 +647,8 @@ var PandaInsights = (function () {
       expected: r.expected,
       unit: r.unit,
       total: isRatio ? null : agg.total,
+      numerator: agg.numerator,
+      denominator: agg.denominator,
       matches: agg.matchesWithData,
       index: Math.min(raw, INDEX_CAP),
       text: metric.label + ": " + unitValue(r.value, r.unit) + " vs " + unitValue(r.expected, r.unit) + " typical" +
@@ -588,23 +656,55 @@ var PandaInsights = (function () {
     };
   }
 
+  function componentTotal(rows, comp, minMatches) {
+    const metric = S.getMetric(comp.key);
+    const agg = S.aggregate(rows, comp.key);
+    if (agg.total === null || agg.matchesWithData < minMatches) return null;
+    return {
+      key: comp.key,
+      label: metric.label,
+      experimental: metric.confidence === "experimental",
+      isRatio: false,
+      value: agg.perMatch,
+      total: agg.total,
+      matches: agg.matchesWithData,
+      index: agg.total,
+      text: metric.label + ": " + agg.total + " in " + agg.matchesWithData + " matches with this stat"
+    };
+  }
+
   function personalityFor(def, player, allRows, minMatches) {
     const rows = def.groups ? player.rows.filter(r => def.groups.includes(S.positionGroup(r))) : player.rows;
     if (!rows.filter(S.isAppearance).length) return null;
-    const comps = def.components.map(c => componentIndex(rows, allRows, c, minMatches));
+    const comps = def.components.map(c => def.mode === "total"
+      ? componentTotal(rows, c, minMatches)
+      : componentIndex(rows, allRows, c, minMatches));
     const present = comps.map((c, i) => c && { c, weight: def.components[i].weight || 1 }).filter(Boolean);
     if (!present.length) return null;
     if (def.mode === "both" && present.length < comps.length) return null;
     const events = sum(present.filter(x => !x.c.isRatio).map(x => x.c.total || 0));
     if (def.minTotal && events < def.minTotal) return null;
-    const index = def.mode === "both"
-      ? Math.min(...present.map(x => x.c.index))
-      : sum(present.map(x => x.c.index * x.weight)) / sum(present.map(x => x.weight));
+    const index = def.mode === "total" ? events
+      : def.mode === "both"
+        ? Math.min(...present.map(x => x.c.index))
+        : sum(present.map(x => x.c.index * x.weight)) / sum(present.map(x => x.weight));
     return {
       index,
+      total: events,
       components: present.map(x => x.c),
       matches: Math.max(...present.map(x => x.c.matches))
     };
+  }
+
+  function quipFor(def, name, components) {
+    if (!def.quip) return "";
+    const byKey = {};
+    components.forEach(c => { byKey[c.key] = c; });
+    try {
+      return def.quip(name, byKey);
+    } catch (e) {
+      return "";
+    }
   }
 
   function personalities(prepared, rows, minMatches) {
@@ -613,23 +713,25 @@ var PandaInsights = (function () {
     const earned = {};
     const list = PERSONALITIES.map(def => {
       const experimental = def.components.some(c => S.getMetric(c.key).confidence === "experimental");
+      const byCount = def.mode === "total";
       const results = players
         .map(p => ({ p, r: personalityFor(def, p, allRows, minMatches) }))
         .filter(x => x.r)
-        .sort((a, b) => b.r.index - a.r.index || b.r.matches - a.r.matches);
+        .sort((a, b) => b.r.index - a.r.index || (byCount ? a.r.matches - b.r.matches : b.r.matches - a.r.matches));
       results.forEach(x => {
-        (earned[x.p.id] = earned[x.p.id] || []).push({ key: def.key, title: def.title, index: x.r.index });
+        (earned[x.p.id] = earned[x.p.id] || []).push({ key: def.key, title: def.title, index: x.r.index, byCount });
       });
       const top = results[0];
-      const base = card(Object.assign({ kind: "personality", experimental }, def));
-      if (!top || top.r.index < PERSONALITY_MIN_INDEX) {
+      const base = card(Object.assign({ kind: "personality", experimental }, def), { quip: "", byCount });
+      if (!top || (!byCount && top.r.index < PERSONALITY_MIN_INDEX)) {
         return Object.assign(base, { candidates: results.length });
       }
       return Object.assign(base, {
         candidates: results.length,
         winner: { id: top.p.id, name: top.p.name },
         index: top.r.index,
-        value: fmt(top.r.index, 1) + "× typical",
+        value: byCount ? plural(top.r.total, def.unit[0], def.unit[1]) : fmt(top.r.index, 1) + "× typical",
+        quip: quipFor(def, top.p.name, top.r.components),
         stats: top.r.components.map(c => ({ text: c.text, experimental: c.experimental })),
         sample: top.r.matches + " matches"
       });
@@ -641,8 +743,8 @@ var PandaInsights = (function () {
     Object.entries(earned).forEach(([id, items]) => {
       badges[id] = items
         .map(b => Object.assign({}, b, { winner: !!won[id + "|" + b.key] }))
-        .filter(b => b.winner || b.index >= BADGE_MIN_INDEX)
-        .sort((a, b) => (b.winner - a.winner) || b.index - a.index)
+        .filter(b => b.winner || (!b.byCount && b.index >= BADGE_MIN_INDEX))
+        .sort((a, b) => (b.winner - a.winner) || (a.byCount - b.byCount) || b.index - a.index)
         .slice(0, 3);
     });
     return { awards: list, badges, minMatches };
@@ -1114,18 +1216,41 @@ var PandaInsights = (function () {
     return out;
   }
 
+  // Recorded output per archetype. Counts are per match; ratios are pooled.
+  const ARCHETYPE_STATS = [
+    { key: "goals", label: "Goals /match" },
+    { key: "assists", label: "Assists /match" },
+    { key: "passAccuracy", label: "Pass accuracy" },
+    { key: "interceptions", label: "Interceptions /match" },
+    { key: "tacklesWon", label: "Tackles won /match" },
+    { key: "possessionLost", label: "Possession lost /match" }
+  ];
+
+  function archetypeStats(rows) {
+    return ARCHETYPE_STATS.map(def => {
+      const metric = S.getMetric(def.key);
+      const agg = S.aggregate(rows, def.key);
+      const value = metric.type === "ratio" ? agg.rate : agg.perMatch;
+      return { key: def.key, label: def.label, value, unit: metric.type === "ratio" ? "%" : "", matches: agg.matchesWithData };
+    });
+  }
+
   function archetypeUsage(timeline, apps) {
     const usage = {};
     apps.forEach(r => {
       if (!r.archetypeId) return;
       const id = String(r.archetypeId);
-      const u = usage[id] || (usage[id] = { id, name: S.archetypeName(id), appearances: 0, scored: [], groups: {} });
+      const u = usage[id] || (usage[id] = { id, name: S.archetypeName(id), appearances: 0, scored: [], groups: {}, rows: [], byGroup: {} });
       u.appearances++;
+      u.rows.push(r);
       const g = S.positionGroup(r);
       if (g) u.groups[g] = (u.groups[g] || 0) + 1;
     });
     timeline.forEach(x => {
-      if (x.row.archetypeId && usage[String(x.row.archetypeId)]) usage[String(x.row.archetypeId)].scored.push(x.s.score);
+      const u = x.row.archetypeId && usage[String(x.row.archetypeId)];
+      if (!u) return;
+      u.scored.push(x.s.score);
+      (u.byGroup[x.s.group] = u.byGroup[x.s.group] || []).push(x.s.score);
     });
     return Object.values(usage).map(u => ({
       id: u.id,
@@ -1134,8 +1259,21 @@ var PandaInsights = (function () {
       scoredMatches: u.scored.length,
       averageScore: mean(u.scored),
       groups: u.groups,
+      // Panda Score per position group: only compare archetypes within a group.
+      scoreByGroup: Object.entries(u.byGroup).map(([g, scores]) => ({ group: g, average: mean(scores), matches: scores.length }))
+        .sort((a, b) => b.matches - a.matches),
+      stats: archetypeStats(u.rows),
       proven: u.scored.length >= ADVISOR.proven
     })).sort((a, b) => b.appearances - a.appearances);
+  }
+
+  // Best performer among archetypes with enough scored matches in the same group.
+  function bestArchetype(usage, group) {
+    return usage
+      .map(u => ({ u, g: u.scoreByGroup.find(x => x.group === group) }))
+      .filter(x => x.g && x.g.matches >= ADVISOR.proven)
+      .sort((a, b) => b.g.average - a.g.average)
+      .map(x => ({ id: x.u.id, name: x.u.name, group, average: x.g.average, matches: x.g.matches }))[0] || null;
   }
 
   function archetypeChange(timeline) {
@@ -1179,7 +1317,14 @@ var PandaInsights = (function () {
     const groupCounts = {};
     timeline.forEach(x => { groupCounts[x.s.group] = (groupCounts[x.s.group] || 0) + 1; });
     const groups = Object.entries(groupCounts).sort((a, b) => b[1] - a[1]);
-    const base = { usage, change: archetypeChange(timeline), note: ARCHETYPE_NOTE, requirement: ADVISOR.minScored };
+    const base = {
+      usage,
+      mostUsed: usage[0] || null,
+      bestPerforming: groups.length ? bestArchetype(usage, groups[0][0]) : null,
+      change: archetypeChange(timeline),
+      note: ARCHETYPE_NOTE,
+      requirement: ADVISOR.minScored
+    };
 
     if (!groups.length || groups[0][1] < ADVISOR.minScored) {
       return Object.assign(base, {
@@ -1508,8 +1653,14 @@ var PandaInsights = (function () {
     ARCHETYPE_PROFILES,
     STYLE_DIMENSIONS,
     ADVISOR,
+    ARCHETYPE_NOTE,
+    WEEKLY_MIN_MATCHES,
     periodRange,
     filtersFor,
+    filteredMatches,
+    clubSummaries,
+    card,
+    unitValue,
     prepare,
     coverage,
     roleAdjusted,
